@@ -60,11 +60,14 @@ export function NoticeRows({ items, zone, onAlert, busy }: {
 export function NewsPanel({ zone }: { zone: string }) {
   const [section, setSection] = useState<Section>("news");
   const [alertView, setAlertView] = useState("");
+  const [source, setSource] = useState("");
   const [offset, setOffset] = useState(0);
   const [mutation, setMutation] = useState({ busy: false, error: "" });
   const params = new URLSearchParams({ limit: "20", offset: String(offset) });
   if (section === "alerts" && alertView) params.set("status", alertView);
-  const resource = useResource<Page<Notice>>(`${sections[section].path}?${params}`, 60_000);
+  if (section === "news" && source) params.set("source", source);
+  const resource = useResource<Page<Notice> & { available_sources?: string[] }>(`${sections[section].path}?${params}`, 60_000);
+  const sources = resource.data?.available_sources ?? (source ? [source] : []);
 
   async function changeAlert(id: number, status: "read" | "dismissed" | "new") {
     setMutation({ busy: true, error: "" });
@@ -84,6 +87,11 @@ export function NewsPanel({ zone }: { zone: string }) {
         {(Object.keys(sections) as Section[]).map(key => <button key={key} aria-pressed={section === key}
           onClick={() => { setSection(key); setOffset(0); }}>{sections[key].name}</button>)}
       </div>
+      {section === "news" && sources.length > 0 && <label className="inline-label">Source<select value={source}
+        onChange={event => { setSource(event.target.value); setOffset(0); }}>
+        <option value="">All sources</option>
+        {sources.map(name => <option key={name} value={name}>{name.replaceAll("_", " ")}</option>)}
+      </select></label>}
       {section === "alerts" && <label className="inline-label">Status<select value={alertView}
         onChange={event => { setAlertView(event.target.value); setOffset(0); }}>
         <option value="">Inbox</option><option value="new">New</option><option value="read">Read</option>

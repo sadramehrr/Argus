@@ -16,7 +16,7 @@ export function Badge({ value }: { value: string }) {
   return <span className={className}>{value.replaceAll("_", " ")}</span>;
 }
 
-const labels = { earnings: "Earnings", macro: "Macro", unlocks: "Token unlock", protocol: "Upgrade" };
+const labels = { earnings: "Earnings", macro: "Macro", unlocks: "Token unlock", protocol: "Upgrade", news: "Watchlist news" };
 
 export function EventList({ items, timezone }: { items: CalendarEvent[]; timezone: string }) {
   if (!items.length) return <State>No events in this date range.</State>;

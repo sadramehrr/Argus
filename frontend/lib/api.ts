@@ -1,7 +1,7 @@
 export type Page<T> = { items: T[]; next_offset: number | null; coverage?: string };
 export type Source = { job: string; freshness: string; last_success_at_utc?: string | null; error?: string | null };
 export type CalendarEvent = {
-  id: number; type: "earnings" | "macro" | "unlocks" | "protocol"; date: string; at_utc: string | null;
+  id: number; type: "earnings" | "macro" | "unlocks" | "protocol" | "news"; date: string; at_utc: string | null;
   event_type?: "upgrade" | "governance_vote";
   report_at_utc?: string | null; end_date?: string | null;
   title?: string; ticker?: string; token_canonical_id?: string; status: string;

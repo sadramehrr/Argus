@@ -5,6 +5,7 @@ import { api, dateLabel, errorText, timeLabel, type Change, type Market, type Ou
   type Page, type SearchPage, type Selection, type Snapshot } from "../lib/api";
 import { useResource } from "../lib/use-resource";
 import { Badge, External, State } from "./shared";
+import { useTheme } from "./theme";
 
 export function probability(ppm: number) {
   return `${new Intl.NumberFormat("en", { maximumFractionDigits: 1 }).format(ppm / 10_000)}%`;
@@ -202,6 +203,7 @@ function MarketHistory({ id, initial, zone, live }: { id: string; initial: Histo
 }
 
 function Sparkline({ points, zone }: { points: Snapshot[]; zone: string }) {
+  const { theme } = useTheme();
   const canvas = useRef<HTMLCanvasElement>(null);
   const first = points[0];
   const last = points[points.length - 1];
@@ -230,7 +232,8 @@ function Sparkline({ points, zone }: { points: Snapshot[]; zone: string }) {
       const bottom = Math.max(0, min - padding);
       const top = Math.min(1_000_000, max + padding);
       ctx.lineWidth = 1;
-      ctx.strokeStyle = "#dfe9e7";
+      const palette = getComputedStyle(element);
+      ctx.strokeStyle = palette.getPropertyValue("--line").trim();
       ctx.beginPath();
       for (const fraction of [0.2, 0.5, 0.8]) {
         ctx.moveTo(inset, height * fraction);
@@ -238,8 +241,8 @@ function Sparkline({ points, zone }: { points: Snapshot[]; zone: string }) {
       }
       ctx.stroke();
       ctx.lineWidth = 2;
-      ctx.strokeStyle = "#167165";
-      ctx.fillStyle = "#167165";
+      ctx.strokeStyle = palette.getPropertyValue("--accent").trim();
+      ctx.fillStyle = ctx.strokeStyle;
       ctx.beginPath();
       let prior = start - gap - 1;
       for (const point of points) {
@@ -257,7 +260,7 @@ function Sparkline({ points, zone }: { points: Snapshot[]; zone: string }) {
     const observer = new ResizeObserver(plot);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [points, first, last]);
+  }, [points, first, last, theme]);
 
   const at = (value: string) => `${dateLabel(value, zone)} · ${timeLabel(value, zone)}`;
   return <figure className="sparkline">
