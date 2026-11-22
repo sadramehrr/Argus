@@ -5,7 +5,9 @@ from xml.etree.ElementTree import ParseError
 from defusedxml.common import DefusedXmlException
 from sqlalchemy import func, select
 
+from backend.app.adapters.assets import known_coin_id
 from backend.app.adapters.curated_events import read_curated_events
+from backend.app.adapters.edgar import Edgar
 from backend.app.adapters.feeds import parse_feed
 from backend.app.adapters.http import SourceError, get
 from backend.app.adapters.snapshot import proposal_fields, proposal_pages
@@ -46,6 +48,13 @@ def matched_assets(record, assets, fixed_keys):
     return matches
 
 
+def active_asset_key(asset):
+    canonical = asset.canonical_id
+    if asset.asset_type == "crypto":
+        canonical = known_coin_id(canonical, asset.symbol, asset.name) or canonical
+    return f"{asset.asset_type}:{canonical}"
+
+
 class FeedJobs:
     def __init__(self, sessions, client, settings, sources):
         self.sessions = sessions
@@ -54,15 +63,48 @@ class FeedJobs:
         self.sources = sources
         self.validators = {}
         self.feed_cooldowns = {}
+        self.edgar_source = Edgar(settings.feed_user_agent)
+        self.edgar_offset = 0
 
     def active_assets(self):
         with self.sessions() as session:
-            return {
-                f"{asset.asset_type}:{asset.canonical_id}": asset
-                for asset in session.scalars(
-                    select(WatchlistItem).where(WatchlistItem.active.is_(True))
+            rows = list(
+                session.scalars(
+                    select(WatchlistItem)
+                    .where(WatchlistItem.active.is_(True))
+                    .order_by(WatchlistItem.id)
                 )
-            }
+            )
+            return {active_asset_key(asset): asset for asset in rows}
+
+    @staticmethod
+    def store_headline(
+        session, record, matches, source_name, category, general_market, fetched
+    ):
+        item = session.scalar(select(NewsItem).filter_by(url_key=record.url_key))
+        confidence = (
+            "exact" if "exact" in matches.values() else "alias" if matches else "review"
+        )
+        if item is None:
+            item = NewsItem(url_key=record.url_key, source_name=source_name)
+            session.add(item)
+        if item.source_name == source_name:
+            item.headline = record.headline
+            item.source_record_id = record.record_id
+            item.source_url = item.canonical_url = record.url
+            item.summary_excerpt = record.excerpt
+            item.published_at_utc = item.source_published_at_utc = record.published_at
+            item.category = category
+            item.fetched_at_utc = fetched
+            item.general_market = general_market
+        elif general_market:
+            item.general_market = True
+        if item.match_confidence not in {"exact", "alias"} or confidence == "exact":
+            item.match_confidence = confidence
+        session.flush()
+        for asset_id in matches:
+            if session.get(NewsLink, (item.id, asset_id)) is None:
+                session.add(NewsLink(news_id=item.id, watchlist_item_id=asset_id))
 
     def fetch_feed(self, feed, assets, signature):
         headers = {"User-Agent": self.settings.feed_user_agent}
@@ -79,34 +121,17 @@ class FeedJobs:
         with self.sessions.begin() as session:
             for record in records:
                 matches = matched_assets(record, assets, feed.asset_keys)
-                if not matches:
-                    continue
-                item = session.scalar(
-                    select(NewsItem).filter_by(url_key=record.url_key)
-                )
-                confidence = "exact" if "exact" in matches.values() else "alias"
-                if item is None:
-                    item = NewsItem(url_key=record.url_key, source_name=feed.id)
-                    session.add(item)
-                if item.source_name == feed.id:
-                    item.headline = record.headline
-                    item.source_record_id = record.record_id
-                    item.source_url = item.canonical_url = record.url
-                    item.summary_excerpt = record.excerpt
-                    item.published_at_utc = item.source_published_at_utc = (
-                        record.published_at
+                if matches or feed.general_market:
+                    self.store_headline(
+                        session,
+                        record,
+                        matches,
+                        feed.id,
+                        feed.category,
+                        feed.general_market,
+                        fetched,
                     )
-                    item.category = feed.category
-                    item.fetched_at_utc = fetched
-                if item.match_confidence != "exact":
-                    item.match_confidence = confidence
-                session.flush()
-                for asset_id in matches:
-                    if session.get(NewsLink, (item.id, asset_id)) is None:
-                        session.add(
-                            NewsLink(news_id=item.id, watchlist_item_id=asset_id)
-                        )
-                count += 1
+                    count += 1
         validators = {
             target: response.headers[name]
             for name, target in (
@@ -128,7 +153,7 @@ class FeedJobs:
         if not self.sources.feeds:
             raise SourceError("no_approved_feeds")
         assets = self.active_assets()
-        if not assets:
+        if not assets and not any(feed.general_market for feed in self.sources.feeds):
             raise SourceError("no_active_feed_assets")
         signature = tuple(
             sorted(
@@ -164,6 +189,62 @@ class FeedJobs:
         if not healthy and issue:
             raise issue
         return fetched, written, issue
+
+    def filings(self, selected_ids=None):
+        if not self.sources.sec_filings:
+            raise SourceError("no_sec_filings_enabled")
+        assets = sorted(
+            (
+                asset
+                for asset in self.active_assets().values()
+                if asset.asset_type == "stock"
+                and (selected_ids is None or asset.id in selected_ids)
+            ),
+            key=lambda asset: asset.id,
+        )
+        if not assets:
+            raise SourceError("no_active_edgar_assets")
+        fetched = now_utc()
+        company_ids = self.edgar_source.company_ids(self.client)
+        if selected_ids is None:
+            start = self.edgar_offset % len(assets)
+            assets = (assets[start:] + assets[:start])[:20]
+            self.edgar_offset = start + len(assets)
+        records = []
+        healthy = 0
+        issue = None
+        for asset in assets[:20]:
+            cik = company_ids.get(asset.symbol.upper())
+            if cik is None:
+                continue
+            try:
+                rows = self.edgar_source.news(
+                    self.client, cik, asset, fetched - timedelta(days=45)
+                )
+            except SourceError as error:
+                issue = error
+                if error.retry_at or error.code == "http_403":
+                    break
+                continue
+            except DATA_ERRORS:
+                issue = SourceError("invalid_edgar_filing")
+                continue
+            healthy += 1
+            records.extend((row, asset.id) for row in rows)
+        if not healthy:
+            raise issue or SourceError("no_mapped_edgar_assets")
+        with self.sessions.begin() as session:
+            for row, asset_id in records:
+                self.store_headline(
+                    session,
+                    row,
+                    {asset_id: "exact"},
+                    "sec_edgar",
+                    "stock",
+                    False,
+                    fetched,
+                )
+        return len(records), len(records), issue
 
     def curated(self):
         try:

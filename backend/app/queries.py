@@ -5,7 +5,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from backend.app.db import EarningsEvent, MacroEvent, TokenUnlock
-from backend.app.feed_models import ProtocolEvent
+from backend.app.feed_models import NewsItem, NewsLink, ProtocolEvent
 from backend.app.polymarket_models import Outcome, Snapshot
 
 
@@ -171,6 +171,38 @@ def calendar(
                 "at_utc": at,
             }
             for row, at in session.execute(stmt)
+        )
+    if "news" in types:
+        from backend.app.db import WatchlistItem
+
+        floor, ceiling = utc_window(start, end, zone)
+        linked = (
+            select(NewsLink.news_id)
+            .join(WatchlistItem)
+            .where(
+                NewsLink.news_id == NewsItem.id,
+                WatchlistItem.active.is_(True),
+            )
+        )
+        if watchlist_item_id is not None:
+            linked = linked.where(NewsLink.watchlist_item_id == watchlist_item_id)
+        stmt = select(NewsItem).where(
+            linked.exists(),
+            NewsItem.published_at_utc >= floor,
+            NewsItem.published_at_utc < ceiling,
+        )
+        rows.extend(
+            {
+                "id": row.id,
+                "type": "news",
+                "title": row.headline,
+                "status": row.category,
+                "date": row.published_at_utc.astimezone(zone).date(),
+                "at_utc": row.published_at_utc,
+                "source_url": row.source_url,
+                "source_name": row.source_name,
+            }
+            for row in session.scalars(stmt)
         )
     rows.sort(
         key=lambda row: (

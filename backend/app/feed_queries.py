@@ -1,4 +1,4 @@
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 
 from backend.app.db import WatchlistItem
 from backend.app.feed_models import Alert, NewsItem, NewsLink, SecurityIncident
@@ -24,7 +24,7 @@ def news_query(dates, zone, category=None):
         )
         .exists()
     )
-    stmt = select(NewsItem).where(active_match)
+    stmt = select(NewsItem).where(or_(active_match, NewsItem.general_market.is_(True)))
     if category is not None:
         stmt = stmt.where(NewsItem.category == category)
     return when_between(stmt, NewsItem.published_at_utc, dates, zone).order_by(

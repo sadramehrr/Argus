@@ -9,14 +9,8 @@ polymarket_sample_seconds: 60
 polymarket_retention_days: 90
 feed_minutes: 45
 alert_window_hours: 24
-feeds: []
-# Review and enable specific sources by replacing the empty list. Examples:
-#   - id: sec_press
-#     url: https://www.sec.gov/news/pressreleases.rss
-#     category: regulation
-#   - id: ethereum_foundation
-#     url: https://blog.ethereum.org/en/feed.xml
-#     category: crypto
-#     asset_keys: [crypto:ethereum]
+# Omit feeds to use Fed, SEC, NVIDIA, Ethereum Foundation and Bitcoin Optech.
+# Set feeds: [] to disable RSS or list your own sources.
+sec_filings: true
 snapshot_spaces: {}
 # Map each approved Snapshot space to an active watchlist key, e.g. ens.eth: crypto:ethereum-name-service.

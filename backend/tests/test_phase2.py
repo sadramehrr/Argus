@@ -81,10 +81,10 @@ def test_watchlist_collect_remove_preserve_and_reactivate(phase2):
 
     def respond(request):
         if request.url.host == "gamma-api.polymarket.com":
-            market_id = request.url.path.rsplit("/", 1)[-1]
+            market_id = request.url.params["id"]
             markets_requested.append(market_id)
             return httpx.Response(
-                200, json=payload(market_id, "v1" if market_id == "10" else "v2")
+                200, json=[payload(market_id, "v1" if market_id == "10" else "v2")]
             )
         assert request.url.path == "/midpoints"
         assert "authorization" not in request.headers
@@ -141,7 +141,7 @@ def test_snapshot_deltas_tolerance_and_basis(phase2):
 
     def respond(request):
         if request.method == "GET":
-            return httpx.Response(200, json=payload("10", "v1"))
+            return httpx.Response(200, json=[payload("10", "v1")])
         return httpx.Response(200, json={"111": "0.6"})
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as transport:
@@ -301,3 +301,31 @@ def test_dashboard_api_origin_and_filters(phase2):
         "watchlist_item_id": 1,
     }
     assert client.get("/api/v1/calendar", params=params).json()["items"] == []
+
+
+def test_symbol_lookup_and_tradingview_import_use_canonical_ids(phase2, monkeypatch):
+    from backend.app.adapters.assets import stock
+
+    client, _ = phase2
+    monkeypatch.setattr(
+        "backend.app.adapters.assets.AssetDirectory.stocks",
+        lambda self, http: ([stock("NASDAQ", "NVDA", "NVIDIA")], True),
+    )
+    results = client.get("/api/v1/assets/search", params={"q": "nvidia"}).json()
+    assert results["items"][0]["canonical_id"] == "NASDAQ:NVDA"
+    imported = client.post(
+        "/api/v1/watchlist/tradingview-import",
+        json={
+            "symbols": ["NASDAQ:NVDA", "BITSTAMP:ETHUSD", "UNKNOWN:XYZ"],
+        },
+    ).json()
+    assert imported == {
+        "imported": ["NASDAQ:NVDA", "BITSTAMP:ETHUSD"],
+        "unresolved": ["UNKNOWN:XYZ"],
+    }
+    assert {
+        row["canonical_id"] for row in client.get("/api/v1/watchlist").json()["items"]
+    } == {
+        "NASDAQ:NVDA",
+        "ethereum",
+    }

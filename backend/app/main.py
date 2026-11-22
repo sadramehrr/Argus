@@ -13,8 +13,16 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from backend.app.adapters.assets import (
+    AssetDirectory,
+    asset_results,
+    chart_symbol,
+    crypto,
+    tradingview_entries,
+)
 from backend.app.adapters.http import SourceError
 from backend.app.adapters.polymarket import search_markets
+from backend.app.adapters.taiwan import TaiwanHeatmap
 from backend.app.collector_status import intervals, status_for
 from backend.app.config import MarketId, Settings, WatchItem, load_sources
 from backend.app.db import (
@@ -26,7 +34,7 @@ from backend.app.db import (
     make_engine,
     now_utc,
 )
-from backend.app.feed_models import Alert, ProtocolEvent
+from backend.app.feed_models import Alert, NewsItem, ProtocolEvent
 from backend.app.feed_queries import (
     alerts_query,
     news_query,
@@ -122,6 +130,9 @@ def create_app(settings: Settings | None = None):
         app.state.zone = ZoneInfo(settings.app_timezone)
         app.state.sources = load_sources(settings)
         app.state.frontend_origins = origins
+        app.state.asset_directory = AssetDirectory()
+        app.state.coingecko_key = settings.coingecko_demo_api_key
+        app.state.taiwan_heatmap = TaiwanHeatmap()
         try:
             yield
         finally:
@@ -249,7 +260,7 @@ def unlocks(session: DB, page: Paging, dates: DateParams, token: str | None = No
     return page.read(session, stmt.order_by(TokenUnlock.unlock_date, TokenUnlock.id))
 
 
-CalendarType = Literal["earnings", "macro", "unlocks", "protocol"]
+CalendarType = Literal["earnings", "macro", "unlocks", "protocol", "news"]
 
 
 @api.get("/calendar")
@@ -274,13 +285,14 @@ def calendar_view(
     if (end - start).days > 366:
         raise HTTPException(422, "Calendar range cannot exceed 366 days")
     selected_types = types or (
-        ["earnings", "unlocks", "protocol"]
+        ["earnings", "unlocks", "protocol", "news"]
         if watchlist_only
         else [
             "earnings",
             "macro",
             "unlocks",
             "protocol",
+            "news",
         ]
     )
     return page.envelope(
@@ -330,7 +342,7 @@ def overview(request: Request, session: DB):
                 fields(row)
                 for row in session.scalars(news_query((None, None), zone).limit(5))
             ],
-            "coverage": coverage(source_states, "news"),
+            "coverage": coverage(source_states, "news", "filings"),
         },
         "alerts": {
             "items": [
@@ -344,14 +356,61 @@ def overview(request: Request, session: DB):
     }
 
 
+@api.get("/heatmap/taiwan")
+def taiwan_heatmap(request: Request):
+    try:
+        with httpx.Client(timeout=4) as client:
+            return request.app.state.taiwan_heatmap.read(client)
+    except SourceError:
+        raise HTTPException(
+            503, "The Taiwan Stock Exchange feed is unavailable"
+        ) from None
+
+
+@api.get("/assets/search")
+def search_assets(
+    request: Request,
+    q: Annotated[str, Query(min_length=2, max_length=80)],
+    kind: Literal["all", "stock", "crypto"] = "all",
+):
+    query = q.strip()
+    if len(query) < 2:
+        raise HTTPException(422, "Enter a symbol or name")
+    rows = []
+    coverage = {}
+    with httpx.Client(timeout=2.5) as client:
+        if kind != "crypto":
+            stocks, complete = request.app.state.asset_directory.stocks(client)
+            rows.extend(stocks)
+            coverage["stock"] = (
+                "exchange_directory" if complete else "partial_directory"
+            )
+        if kind != "stock":
+            coins, complete = crypto(
+                client, query, request.app.state.coingecko_key.get_secret_value()
+            )
+            rows.extend(coins)
+            coverage["crypto"] = "coingecko" if complete else "popular_assets"
+    return {"items": asset_results(rows, query, 12), "coverage": coverage}
+
+
 @api.get("/watchlist")
 def watchlist(session: DB, page: Paging, active: bool | None = True):
     stmt = select(WatchlistItem)
     if active is not None:
         stmt = stmt.where(WatchlistItem.active.is_(active))
-    return page.read(
+    result = page.read(
         session, stmt.order_by(WatchlistItem.asset_type, WatchlistItem.canonical_id)
     )
+    for row in result["items"]:
+        row["tradingview_symbol"] = chart_symbol(
+            row["asset_type"],
+            row["canonical_id"],
+            row["symbol"],
+            row["name"],
+            row["tradingview_symbol"],
+        )
+    return result
 
 
 def lock_mutation(session):
@@ -359,9 +418,7 @@ def lock_mutation(session):
         session.execute(text("BEGIN IMMEDIATE"))
 
 
-@api.post("/watchlist", dependencies=[Depends(local_write)])
-def add_watchlist(item: WatchItem, session: DB):
-    lock_mutation(session)
+def save_asset(item: WatchItem, session: Session):
     row = session.scalar(
         select(WatchlistItem).filter_by(
             asset_type=item.asset_type, canonical_id=item.canonical_id
@@ -372,11 +429,48 @@ def add_watchlist(item: WatchItem, session: DB):
             **item.model_dump(exclude={"aliases"}), aliases_json=item.aliases
         )
         session.add(row)
+    if row.tradingview_symbol is None and item.tradingview_symbol is not None:
+        row.tradingview_symbol = item.tradingview_symbol
     row.active = True
+    return row
+
+
+@api.post("/watchlist", dependencies=[Depends(local_write)])
+def add_watchlist(item: WatchItem, session: DB):
+    lock_mutation(session)
+    row = save_asset(item, session)
     session.flush()
     output = fields(row)
     session.commit()
     return output
+
+
+class TradingViewImport(BaseModel, extra="forbid"):
+    symbols: list[Annotated[str, Field(max_length=100)]] = Field(
+        min_length=1, max_length=100
+    )
+
+
+@api.post("/watchlist/tradingview-import", dependencies=[Depends(local_write)])
+def import_tradingview(item: TradingViewImport, request: Request, session: DB):
+    symbols = list(
+        dict.fromkeys(
+            symbol.strip().upper() for symbol in item.symbols if symbol.strip()
+        )
+    )
+    with httpx.Client(timeout=2.5) as client:
+        stocks, _ = request.app.state.asset_directory.stocks(client)
+    known = tradingview_entries(stocks)
+    lock_mutation(session)
+    added, unresolved = [], []
+    for symbol in symbols:
+        if symbol not in known:
+            unresolved.append(symbol)
+            continue
+        save_asset(WatchItem.model_validate(known[symbol]), session)
+        added.append(symbol)
+    session.commit()
+    return {"imported": added, "unresolved": unresolved}
 
 
 @api.delete(
@@ -616,12 +710,22 @@ def news(
     session: DB,
     page: Paging,
     dates: DateParams,
-    category: Literal["stock", "crypto", "etf", "regulation", "other"] | None = None,
+    category: Literal["stock", "crypto", "etf", "macro", "regulation", "other"]
+    | None = None,
+    source: Annotated[str | None, Query(max_length=64)] = None,
 ):
     stmt = news_query(dates.checked(), request.app.state.zone, category)
+    names = sorted(
+        session.scalars(
+            stmt.with_only_columns(NewsItem.source_name).order_by(None).distinct()
+        )
+    )
     return {
-        **page.read(session, stmt),
-        "coverage": coverage(statuses(request, session), "news"),
+        **page.read(
+            session, stmt.where(NewsItem.source_name == source) if source else stmt
+        ),
+        "available_sources": names,
+        "coverage": coverage(statuses(request, session), "news", "filings"),
     }
 
 

@@ -289,7 +289,9 @@ class Jobs:
                 .order_by(CollectorRun.rate_limit_until_utc.desc())
                 .limit(1)
             )
-            if retry_at and (name.startswith("polymarket_") or name == "governance"):
+            if retry_at and (
+                name.startswith("polymarket_") or name in {"governance", "filings"}
+            ):
                 return "skipped"
             previous = session.scalar(
                 select(CollectorRun.last_success_at_utc)

@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import JSON, ForeignKey, Index, Text, UniqueConstraint
+from sqlalchemy import JSON, ForeignKey, Index, Text, UniqueConstraint, false
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.app.db import Base, Provenance, now_utc
@@ -18,6 +18,7 @@ class NewsItem(Provenance, Base):
     published_at_utc: Mapped[datetime | None]
     category: Mapped[str]
     match_confidence: Mapped[str]
+    general_market: Mapped[bool] = mapped_column(default=False, server_default=false())
 
 
 class NewsLink(Base):

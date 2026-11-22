@@ -91,7 +91,7 @@ def test_migrate_and_seed_is_one_time(database):
         assert connection.scalar(text("PRAGMA foreign_keys")) == 1
         assert connection.scalar(text("PRAGMA journal_mode")) == "wal"
     with sessions.begin() as session:
-        assert seed_watchlist(session, settings) == 2
+        assert seed_watchlist(session, settings) == 3
     with sessions.begin() as session:
         item = session.scalar(
             select(WatchlistItem).where(WatchlistItem.symbol == "AAPL")

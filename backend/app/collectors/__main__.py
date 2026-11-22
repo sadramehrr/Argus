@@ -62,6 +62,7 @@ def main() -> int:
             "polymarket_metadata",
             "polymarket_prices",
             "news",
+            "filings",
             "curated_events",
             "governance",
             "alerts",
@@ -97,6 +98,7 @@ def main() -> int:
             "fed": partial(jobs.macro, "fed"),
             "unlocks": jobs.import_unlocks,
             "news": feeds.news,
+            "filings": feeds.filings,
             "curated_events": feeds.curated,
             "governance": feeds.governance,
             "alerts": feeds.alerts,
@@ -142,6 +144,29 @@ def main() -> int:
                 },
             )
             start = now_utc()
+            watched = {asset.id for asset in feeds.active_assets().values()}
+
+            def refresh_added_assets():
+                nonlocal watched
+                assets = list(feeds.active_assets().values())
+                current = {asset.id for asset in assets}
+                added = [asset for asset in assets if asset.id not in watched]
+                watched = current
+                if not added:
+                    return
+                jobs.run("news", feeds.news)
+                stock_ids = {asset.id for asset in added if asset.asset_type == "stock"}
+                if stock_ids:
+                    jobs.run("filings", partial(feeds.filings, stock_ids))
+                    if settings.alpha_vantage_api_key.get_secret_value():
+                        jobs.run("earnings_calendar", jobs.earnings_calendar)
+                if any(asset.asset_type == "crypto" for asset in added):
+                    jobs.run("curated_events", feeds.curated)
+                    jobs.run("governance", feeds.governance)
+
+            scheduler.add_job(
+                refresh_added_assets, "interval", seconds=30, id="watchlist_refresh"
+            )
             for index, (name, collect) in enumerate(collectors.items()):
                 scheduler.add_job(
                     jobs.run,

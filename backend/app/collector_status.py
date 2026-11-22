@@ -13,6 +13,7 @@ def intervals(sources):
         "polymarket_metadata": sources.polymarket_metadata_minutes * 60,
         "polymarket_prices": sources.polymarket_sample_seconds,
         "news": sources.feed_minutes * 60,
+        "filings": sources.feed_minutes * 60,
         "curated_events": sources.feed_minutes * 60,
         "governance": sources.feed_minutes * 60,
         "alerts": sources.feed_minutes * 60,

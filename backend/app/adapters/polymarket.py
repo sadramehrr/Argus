@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
-from backend.app.adapters.http import get, request
+from backend.app.adapters.http import SourceError, get, request
 
 GAMMA = "https://gamma-api.polymarket.com"
 MIDPOINTS = "https://clob.polymarket.com/midpoints"
@@ -74,7 +74,14 @@ def number(value) -> Decimal | None:
 
 def market_metadata(client, market_id: str) -> MarketMetadata:
     url = f"{GAMMA}/markets/{market_id}"
-    data = get(client, url).json(parse_float=Decimal)
+    rows = get(client, f"{GAMMA}/markets", params={"id": market_id}).json(
+        parse_float=Decimal
+    )
+    if not rows:
+        raise SourceError("http_404")
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ValueError("Unexpected Gamma market results")
+    data = rows[0]
     if str(data["id"]) != market_id or not data["slug"] or not data["question"]:
         raise ValueError("Incomplete Gamma identity")
     version = data.get("version") or ("v2" if data.get("positionIds") else "v1")

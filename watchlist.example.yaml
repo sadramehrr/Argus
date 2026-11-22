@@ -9,3 +9,10 @@ items:
     symbol: ETH
     canonical_id: ethereum
     name: Ethereum
+    tradingview_symbol: BITSTAMP:ETHUSD
+  - asset_type: stock
+    symbol: NVDA
+    canonical_id: NASDAQ:NVDA
+    name: NVIDIA
+    exchange: NASDAQ
+    tradingview_symbol: NASDAQ:NVDA

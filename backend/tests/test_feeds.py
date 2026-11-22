@@ -13,6 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from alembic import command
 from backend.app.adapters.curated_events import CuratedEvents
 from backend.app.adapters.feeds import parse_feed
+from backend.app.adapters.taiwan import heatmap_records
 from backend.app.collectors.feeds import FeedJobs
 from backend.app.collectors.jobs import Jobs
 from backend.app.config import Settings, Sources
@@ -51,7 +52,7 @@ def feeds_db(tmp_path, monkeypatch):
     )
     sessions = sessionmaker(engine)
     with sessions.begin() as session:
-        assert seed_watchlist(session, settings) == 2
+        assert seed_watchlist(session, settings) == 3
         ethereum = session.scalar(
             select(WatchlistItem).filter_by(canonical_id="ethereum")
         )
@@ -268,3 +269,74 @@ def test_confirmation_requires_primary_evidence():
                 ]
             }
         )
+
+
+def test_new_stock_filing_is_linked_to_its_calendar(feeds_db, monkeypatch):
+    settings, sessions = feeds_db
+    published = CLOCK.replace(hour=9)
+    monkeypatch.setattr("backend.app.adapters.edgar.sleep", lambda _: None)
+
+    def respond(request):
+        if request.url.path == "/files/company_tickers_exchange.json":
+            return httpx.Response(
+                200, json={"fields": ["cik", "ticker"], "data": [[1045810, "NVDA"]]}
+            )
+        assert request.url.path == "/submissions/CIK0001045810.json"
+        return httpx.Response(
+            200,
+            json={
+                "filings": {
+                    "recent": {
+                        "form": ["8-K"],
+                        "acceptanceDateTime": [published.isoformat()],
+                        "accessionNumber": ["0001045810-26-000001"],
+                        "primaryDocument": ["filing.htm"],
+                    }
+                }
+            },
+        )
+
+    with sessions() as session:
+        asset_id = session.scalar(select(WatchlistItem.id).filter_by(symbol="NVDA"))
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        worker = FeedJobs(sessions, client, settings, Sources())
+        assert worker.filings({asset_id}) == (1, 1, None)
+        assert worker.filings({asset_id}) == (1, 1, None)
+
+    with TestClient(
+        create_app(settings), base_url="http://localhost", client=("127.0.0.1", 1234)
+    ) as api:
+        filters = {
+            "types": "news",
+            "watchlist_item_id": asset_id,
+            "start": "2026-11-22",
+            "end": "2026-11-22",
+        }
+        rows = api.get("/api/v1/calendar", params=filters).json()["items"]
+        assert [row["title"] for row in rows] == ["NVDA filed Form 8-K"]
+        assert api.delete(f"/api/v1/watchlist/{asset_id}").status_code == 204
+        assert api.get("/api/v1/calendar", params=filters).json()["items"] == []
+
+
+def test_taiwan_heatmap_uses_latest_session_and_previous_close():
+    base = {
+        "Date": "1151120",
+        "Code": "2330",
+        "Name": "TSMC",
+        "TradeValue": "123000",
+        "ClosingPrice": "105",
+        "Change": "5",
+    }
+    result = heatmap_records(
+        [
+            {**base, "Date": "1151119", "Code": "2317"},
+            {**base, "Code": "0050"},
+            base,
+        ]
+    )
+    assert result == {
+        "date": "2026-11-20",
+        "items": [
+            {"symbol": "2330", "name": "TSMC", "close": 105.0, "change_pct": 5.0}
+        ],
+    }

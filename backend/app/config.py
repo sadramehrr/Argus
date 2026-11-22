@@ -26,6 +26,7 @@ class Settings(BaseSettings):
     sources_path: Path = Path("config/sources.yaml")
     unlocks_path: Path = Path("data/curated_unlocks.csv")
     alpha_vantage_api_key: SecretStr = SecretStr("")
+    coingecko_demo_api_key: SecretStr = SecretStr("")
     alpha_vantage_daily_budget: int = Field(default=25, ge=1, le=25)
     frontend_origin: str = "http://localhost:3000"
     curated_events_path: Path = Path("data/curated_events.yaml")
@@ -41,8 +42,9 @@ class Settings(BaseSettings):
 class FeedSource(BaseModel, extra="forbid"):
     id: Annotated[str, StringConstraints(pattern=r"^[a-z0-9_-]{1,40}$")]
     url: HttpUrl
-    category: Literal["stock", "crypto", "etf", "regulation", "other"]
+    category: Literal["stock", "crypto", "etf", "macro", "regulation", "other"]
     asset_keys: list[NonEmpty] = Field(default_factory=list, max_length=20)
+    general_market: bool = False
 
     @field_validator("url")
     @classmethod
@@ -59,6 +61,44 @@ class FeedSource(BaseModel, extra="forbid"):
         return value
 
 
+def default_feeds() -> list[FeedSource]:
+    return [
+        FeedSource.model_validate(row)
+        for row in (
+            {
+                "id": "federal_reserve",
+                "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
+                "category": "macro",
+                "general_market": True,
+            },
+            {
+                "id": "sec_press",
+                "url": "https://www.sec.gov/news/pressreleases.rss",
+                "category": "regulation",
+                "general_market": True,
+            },
+            {
+                "id": "nvidia_newsroom",
+                "url": "https://nvidianews.nvidia.com/cats/press_release.xml",
+                "category": "stock",
+                "asset_keys": ["stock:NASDAQ:NVDA"],
+            },
+            {
+                "id": "ethereum_foundation",
+                "url": "https://blog.ethereum.org/en/feed.xml",
+                "category": "crypto",
+                "asset_keys": ["crypto:ethereum"],
+            },
+            {
+                "id": "bitcoin_optech",
+                "url": "https://bitcoinops.org/feed.xml",
+                "category": "crypto",
+                "asset_keys": ["crypto:bitcoin"],
+            },
+        )
+    ]
+
+
 class Sources(BaseModel, extra="forbid"):
     earnings_calendar_hours: int = Field(default=24, ge=24)
     earnings_eps_hours: int = Field(default=24, ge=24)
@@ -69,7 +109,8 @@ class Sources(BaseModel, extra="forbid"):
     polymarket_metadata_minutes: int = Field(default=15, ge=10)
     polymarket_sample_seconds: Literal[30, 60] = 60
     polymarket_retention_days: int = Field(default=90, ge=8)
-    feeds: list[FeedSource] = Field(default_factory=list, max_length=10)
+    feeds: list[FeedSource] = Field(default_factory=default_feeds, max_length=10)
+    sec_filings: bool = True
     feed_minutes: int = Field(default=45, ge=15)
     snapshot_spaces: dict[
         Annotated[str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9.-]{0,127}$")],
