@@ -16,16 +16,22 @@ class SourceError(Exception):
 def get(
     client: httpx.Client, url: str, *, reserve=None, params=None, headers=None
 ) -> httpx.Response:
+    return request(client, "GET", url, reserve=reserve, params=params, headers=headers)
+
+
+def request(client: httpx.Client, method: str, url: str, *, reserve=None, **kwargs):
     for attempt in range(3):
         if reserve is not None:
             reserve()
         try:
-            response = client.get(url, params=params, headers=headers)
+            response = client.request(method, url, **kwargs)
         except httpx.TransportError:
             if attempt == 2:
                 raise SourceError("transport_error") from None
         else:
-            if response.is_success or (headers and response.status_code == 304):
+            if response.is_success or (
+                kwargs.get("headers") and response.status_code == 304
+            ):
                 return response
             if response.status_code == 429:
                 now = datetime.now(UTC)

@@ -9,13 +9,14 @@ from zoneinfo import ZoneInfo
 
 import httpx
 from apscheduler.schedulers.blocking import BlockingScheduler
-from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from backend.app.adapters.unlocks import CuratedUnlocks
+from backend.app.collector_status import intervals, status_for
 from backend.app.collectors.jobs import Jobs
-from backend.app.config import Settings, Sources, load_yaml
-from backend.app.db import CollectorRun, make_engine, now_utc
+from backend.app.collectors.polymarket import PolymarketJobs, seed_markets
+from backend.app.config import Settings, load_sources
+from backend.app.db import make_engine, now_utc
 from backend.app.seed import seed_watchlist
 
 LOG = logging.getLogger(__name__)
@@ -40,38 +41,10 @@ def worker_lock(path: Path):
         yield
 
 
-def status_for(session, names):
-    for name, (_, hours) in names.items():
-        run = session.scalar(
-            select(CollectorRun)
-            .where(
-                CollectorRun.collector_name == name,
-            )
-            .order_by(CollectorRun.started_at_utc.desc(), CollectorRun.id.desc())
-            .limit(1)
-        )
-        if run is None:
-            yield {"job": name, "freshness": "never_collected"}
-            continue
-        freshness = run.freshness
-        if freshness == "fresh":
-            age = (now_utc() - run.last_success_at_utc).total_seconds()
-            if age > hours * 3600:
-                freshness = "stale"
-        yield {
-            "job": name,
-            "status": run.status,
-            "freshness": freshness,
-            "last_success_at_utc": run.last_success_at_utc,
-            "error": run.error_summary,
-            "retry_at_utc": run.rate_limit_until_utc,
-            "records_fetched": run.records_fetched,
-            "records_upserted": run.records_upserted,
-        }
-
-
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Run the local Phase 1 collectors.")
+    parser = argparse.ArgumentParser(
+        description="Run the local market data collectors."
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--once",
@@ -84,6 +57,8 @@ def main() -> int:
             "bls",
             "fed",
             "unlocks",
+            "polymarket_metadata",
+            "polymarket_prices",
         ),
     )
     mode.add_argument("--status", action="store_true")
@@ -97,32 +72,29 @@ def main() -> int:
         logging.getLogger(logger_name).setLevel(logging.WARNING)
 
     settings = Settings()
-    sources = (
-        Sources.model_validate(load_yaml(settings.sources_path))
-        if (settings.sources_path.is_file())
-        else Sources()
-    )
+    sources = load_sources(settings)
+    cadence = intervals(sources)
     engine = make_engine(settings.database_url)
     sessions = sessionmaker(engine)
     with httpx.Client(
         timeout=15, headers={"User-Agent": "MarketIntelligenceHub/0.1"}
     ) as client:
         jobs = Jobs(sessions, settings, client, CuratedUnlocks(settings.unlocks_path))
+        polymarket = PolymarketJobs(sessions, client, sources)
         collectors = {
-            "earnings_calendar": (
-                jobs.earnings_calendar,
-                sources.earnings_calendar_hours,
-            ),
-            "earnings_eps": (jobs.earnings_eps, sources.earnings_eps_hours),
-            "bls": (partial(jobs.macro, "bls"), sources.bls_hours),
-            "fed": (partial(jobs.macro, "fed"), sources.fed_hours),
-            "unlocks": (jobs.import_unlocks, sources.unlocks_hours),
+            "polymarket_metadata": polymarket.metadata,
+            "polymarket_prices": polymarket.prices,
+            "earnings_calendar": jobs.earnings_calendar,
+            "earnings_eps": jobs.earnings_eps,
+            "bls": partial(jobs.macro, "bls"),
+            "fed": partial(jobs.macro, "fed"),
+            "unlocks": jobs.import_unlocks,
         }
         if args.status:
             with sessions() as session:
                 print(
                     json.dumps(
-                        list(status_for(session, collectors)), default=str, indent=2
+                        list(status_for(session, cadence)), default=str, indent=2
                     )
                 )
             return 0
@@ -140,12 +112,13 @@ def main() -> int:
         with worker_lock(lock):
             with sessions.begin() as session:
                 seeded = seed_watchlist(session, settings)
+                seed_markets(session, sources)
             LOG.info("watchlist_items_seeded=%s", seeded)
             if args.seed:
                 return 0
             if args.once:
                 names = collectors if args.once == "all" else (args.once,)
-                statuses = [jobs.run(name, collectors[name][0]) for name in names]
+                statuses = [jobs.run(name, collectors[name]) for name in names]
                 return int(any(status in {"failed", "partial"} for status in statuses))
 
             scheduler = BlockingScheduler(
@@ -158,12 +131,13 @@ def main() -> int:
                 },
             )
             start = now_utc()
-            for name, (collect, hours) in collectors.items():
+            for name, collect in collectors.items():
                 scheduler.add_job(
                     jobs.run,
                     "interval",
                     args=(name, collect),
-                    hours=hours,
+                    seconds=cadence[name],
+                    jitter=2 if name == "polymarket_metadata" else None,
                     id=name,
                     next_run_time=start,
                 )

@@ -3,3 +3,7 @@ earnings_eps_hours: 24
 bls_hours: 24
 fed_hours: 24
 unlocks_hours: 24
+polymarket_ids: []
+polymarket_metadata_minutes: 15
+polymarket_sample_seconds: 60
+polymarket_retention_days: 90

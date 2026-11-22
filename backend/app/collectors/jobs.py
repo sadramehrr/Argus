@@ -280,6 +280,17 @@ class Jobs:
 
     def run(self, name, collect):
         with self.sessions.begin() as session:
+            retry_at = session.scalar(
+                select(CollectorRun.rate_limit_until_utc)
+                .where(
+                    CollectorRun.collector_name == name,
+                    CollectorRun.rate_limit_until_utc > now_utc(),
+                )
+                .order_by(CollectorRun.rate_limit_until_utc.desc())
+                .limit(1)
+            )
+            if retry_at and name.startswith("polymarket_"):
+                return "skipped"
             previous = session.scalar(
                 select(CollectorRun.last_success_at_utc)
                 .where(
