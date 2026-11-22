@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "market-intelligence-hub"
-version = "0.1.0"
+version = "0.2.0"
 requires-python = ">=3.11"
 dependencies = [
     "alembic>=1.13,<2",
@@ -17,6 +17,7 @@ dependencies = [
     "pyyaml>=6,<7",
     "sqlalchemy>=2,<3",
     "tzdata",
+    "uvicorn>=0.30,<1",
 ]
 
 [project.optional-dependencies]

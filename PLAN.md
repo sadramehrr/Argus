@@ -1,6 +1,7 @@
 # PLAN.md — Personal Market Intelligence Hub
 
-**Status:** Phase 0 approved. Phase 1 implemented; Phase 2 awaits owner approval.  
+**Status:** Phases 1–2 implemented. Phase 3 awaits owner approval.
+
 **Last source review:** 2026-11-22. **Intended use:** single-user, local/private, read-only market intelligence.  
 **Purpose:** collect, organize, and retrieve facts about stocks, macroeconomic events, crypto, and selected Polymarket markets. No technical analysis, execution, wallets, private keys, or buy/sell advice.
 
@@ -154,7 +155,7 @@ Use SQLAlchemy typed models, Alembic migrations from the start, database-agnosti
 | `polymarket_markets` | `id`, `gamma_market_id` (stable), `gamma_event_id?`, `condition_id?`, `protocol_version?`, `slug`, `question`, `category`, `end_at_utc?`, `status` (`open`/`closed`/`resolved`/`suspended`), `volume_24h?`, `volume_total?`, `currency?`, `last_metadata_at_utc`, provenance | `UNIQUE(gamma_market_id)`; index `(status, end_at_utc)`; metadata points to exact market not merely an event group. |
 | `polymarket_outcomes` | `id`, `market_id`, `label` (`Yes`/`No` or provider outcome), `asset_id`, `asset_id_type` (`clob_token_id`/`position_id`), `sort_order` | `UNIQUE(market_id, asset_id)`; FK market. Store V1 and V2 ID forms; no reliance on label for identity. |
 | `polymarket_snapshots` | `id`, `outcome_id`, `sampled_at_utc`, `sample_bucket_utc`, `probability_ppm?` (0–1,000,000), `quote_basis` (`midpoint`/`best_bid`/`last_trade`), `volume_24h?`, `provider_asof_utc?`, provenance | `UNIQUE(outcome_id, sample_bucket_utc, quote_basis)`; index `(outcome_id, sampled_at_utc DESC)`. A bucket is configured to **1 minute**; don't claim sub-minute history from polling. |
-| `polymarket_watchlist` | `market_id`, `added_at_utc`, `active`, `notes?` | Unique `market_id`; separates curated discovery from personally followed markets. |
+| `polymarket_watchlist` | `gamma_market_id`, `added_at_utc`, `active`, `notes?` | Stable Gamma market ID is the primary key. Selection can be stored before Gamma metadata arrives. Deactivation preserves the market and its snapshots. |
 | `alerts` | `id`, `alert_type`, `subject_type`, `subject_id`, `event_at_utc?`, `severity`, `title`, `status` (`new`/`read`/`dismissed`), `dedupe_key`, `created_at_utc`, `sent_at_utc?`, `source_name?`, `source_url?` | `UNIQUE(dedupe_key)`; indexes on `(status, created_at_utc)`. Phase 4 stores and displays alerts; proactive Telegram pushes separately opt-in. |
 | `collector_runs` | `id`, `collector_name`, `started_at_utc`, `finished_at_utc?`, `status` (`running`/`success`/`partial`/`failed`/`skipped`), `records_fetched`, `records_upserted`, `last_success_at_utc?`, `error_class?`, `error_summary?`, `rate_limit_until_utc?` | Index `(collector_name, started_at_utc DESC)`; no secrets, raw credentials, personal chat content, or full provider payload in logs. |
 | `source_cache` | `cache_key`, `source_name`, `etag?`, `last_modified?`, `expires_at_utc`, `last_success_at_utc?`, `payload_location?` | Optional Phase 1 local cache/conditional-request metadata; contents in ignored `data/` only and subject to provider retention terms. |
@@ -229,7 +230,7 @@ Implement HTTP timeouts, bounded retries for transient network/5xx, `Retry-After
 | **0 — Planning** | **This `PLAN.md` only**, official source review, open questions | Owner has a decision-ready architecture, source constraints, schema and delivery sequence. **No other files/code.** | **Await approval.** |
 | **1 — Foundations and first collectors** | Repo skeleton, Python deps, `.gitignore`, `.env.example`, YAML examples, Alembic SQLAlchemy schema, config/seed sync, Alpha Vantage earnings + BLS/Fed macro + curated token-unlock importer, scheduler, mocked tests | Fresh empty DB can migrate; config imports; reruns don't duplicate; timestamps/provenance remain correct; missing API entitlements handled visibly. Pytest/ruff pass. | Stop for OK. |
 | **2 — API and Polymarket** | FastAPI domain endpoints, Gamma/CLOB adapters, outcome ID handling, 60s sampling, local 24h/7d deltas, pagination, health/status, API tests | Can retrieve markets without keys and view sampled data; under-24h/7d history returns `insufficient history`; no trade endpoints; source freshness exposed. | Stop for OK. |
-| **3 — Dashboard** | Next.js five tabs, owner-only localhost API communication, filters, cards, TradingView free widget integration, market-history sparkline | Each tab reads same DB through API; widgets don't expose secrets; responsive and usable with empty/stale data; manual UX validation. | Stop for OK. |
+| **3 — Dashboard** | Next.js five tabs, owner-only localhost API communication, filters, cards, TradingView free widget integration, market-history sparkline, and Polymarket Search Markets, Add Market, and Remove Market controls | Search discovers markets for selection; Add/Remove use the Phase 2 watchlist API; removed markets retain their history. Each tab reads through the API; validate responsive and empty/stale states. | Stop for OK. |
 | **4 — Feeds, alerts, packaging** | Approved RSS/news/security/upgrades/governance adapters, alerts, `docker-compose.yml`, GitHub Actions CI for ruff/pytest, README incl. AI assistance note | One-command local start with documented setup; fail gracefully with no keys; all fixtures/tests pass; alerts deduped; docs include failures, limits, attribution, licensing caveats. | Stop for OK. |
 | **5 — Telegram / Claude** | Telegram allowlist/private checks, Anthropic env-selected model, exact 11 tool functions, bounded tool loop, guardrails/tests, bot documentation and packaging | Authorized ID asks the sample questions using seeded fixtures; unauthorized users never invoke Claude; missing info is acknowledged; only two approved mutations work. | Stop for final OK. |
 
@@ -289,4 +290,20 @@ Run the same collector command without flags to start the dedicated scheduler. U
 .venv\Scripts\python.exe -m alembic check
 ```
 
-Start Phase 2 only after owner approval.
+## 13. Phase 2 local runbook
+
+Update the existing environment and migrate before starting the API. Run the worker in a separate terminal.
+
+```powershell
+.venv\Scripts\python.exe -m pip install -e '.[dev]'
+.venv\Scripts\python.exe -m alembic upgrade head
+.venv\Scripts\python.exe -m uvicorn backend.app.main:app --host 127.0.0.1 --port 8000
+# Separate terminal
+.venv\Scripts\python.exe -m backend.app.collectors
+```
+
+Use the interactive API docs at `http://127.0.0.1:8000/docs`. The Polymarket watchlist starts empty. Send a stable Gamma market ID as a string to `POST /api/v1/polymarket/watchlist` with body `{"gamma_market_id":"<market-id>"}`. List selections with `GET /api/v1/polymarket/watchlist` and deactivate with `DELETE /api/v1/polymarket/watchlist/{gamma_market_id}`. Reactivation uses the same POST and preserves existing samples. A selection may be pending until the next metadata refresh. For an immediate refresh while the worker is stopped run `--once polymarket_metadata`, then `--once polymarket_prices`.
+
+The worker samples only active selections with open markets and usable metadata. Sampling defaults to 60 seconds; set `polymarket_sample_seconds: 30` in `config/sources.yaml` for 30-second polling. Storage is one midpoint per outcome and minute. The watchlist accepts up to 20 active selections, and the optional YAML ID list is a one-time seed. Historic markets remain queryable with `watchlist_only=false`; deactivate does not delete snapshots. The normal retention window is 90 days. The history endpoint takes the stable Gamma ID and supports `range=24h|7d|30d|90d` plus pagination. Changes use percentage points and return `insufficient_history` if no comparable sample exists.
+
+Start Phase 3 only after owner approval.

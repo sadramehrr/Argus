@@ -1,3 +1,535 @@
-from fastapi import FastAPI
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import date, timedelta
+from typing import Annotated, Literal
+from zoneinfo import ZoneInfo
 
-app = FastAPI(title="Personal Market Intelligence Hub", version="0.1.0")
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import Session
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from backend.app.collector_status import intervals, status_for
+from backend.app.config import MarketId, Settings, WatchItem, load_sources
+from backend.app.db import (
+    EarningsEvent,
+    EarningsResult,
+    MacroEvent,
+    TokenUnlock,
+    WatchlistItem,
+    make_engine,
+    now_utc,
+)
+from backend.app.polymarket_models import FollowedMarket, Market, Outcome, Snapshot
+from backend.app.queries import (
+    calendar,
+    date_window,
+    fields,
+    macro_range,
+    market_outcomes,
+    utc_window,
+)
+
+api = APIRouter(prefix="/api/v1")
+health = APIRouter()
+LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]"]
+
+
+@dataclass
+class Page:
+    limit: Annotated[int, Query(ge=1, le=500)] = 50
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0
+
+    def envelope(self, rows, **extra):
+        return {
+            "items": rows[: self.limit],
+            "limit": self.limit,
+            "offset": self.offset,
+            "next_offset": self.offset + self.limit if len(rows) > self.limit else None,
+            **extra,
+        }
+
+    def read(self, session, stmt):
+        return self.envelope(
+            [
+                fields(row)
+                for row in session.scalars(
+                    stmt.offset(self.offset).limit(self.limit + 1)
+                )
+            ]
+        )
+
+
+@dataclass
+class Dates:
+    start: date | None = None
+    end: date | None = None
+
+    def checked(self):
+        if self.start and self.end and self.start > self.end:
+            raise HTTPException(422, "start must be on or before end")
+        if self.end == date.max:
+            raise HTTPException(422, "end date is out of range")
+        return self.start, self.end
+
+
+def database(request: Request):
+    with Session(request.app.state.engine) as session:
+        yield session
+
+
+DB = Annotated[Session, Depends(database)]
+Paging = Annotated[Page, Depends()]
+DateParams = Annotated[Dates, Depends()]
+
+
+def local_write(request: Request):
+    client = request.client
+    origins = {
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        request.app.state.frontend_origin,
+    }
+    if client is None or client.host not in {*LOCAL_HOSTS, "::1"}:
+        raise HTTPException(403, "Local access required")
+    if request.headers.get("origin") not in {*origins, None}:
+        raise HTTPException(403, "Origin not allowed")
+
+
+def create_app(settings: Settings | None = None):
+    settings = settings or Settings()
+
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.engine = make_engine(settings.database_url)
+        app.state.zone = ZoneInfo(settings.app_timezone)
+        app.state.sources = load_sources(settings)
+        app.state.frontend_origin = settings.frontend_origin
+        try:
+            yield
+        finally:
+            app.state.engine.dispose()
+
+    app = FastAPI(
+        title="Personal Market Intelligence Hub", version="0.2.0", lifespan=lifespan
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=[settings.frontend_origin],
+        allow_methods=["GET", "POST", "DELETE"],
+        allow_headers=["Content-Type"],
+    )
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
+    app.include_router(api)
+    app.include_router(health)
+    return app
+
+
+@health.get("/health/live")
+def live():
+    return {"status": "ok"}
+
+
+def statuses(request, session):
+    return list(status_for(session, intervals(request.app.state.sources)))
+
+
+@health.get("/health/ready")
+def ready(request: Request, response: Response, session: DB):
+    try:
+        session.execute(select(Market.id).limit(1))
+        session.execute(select(FollowedMarket.gamma_market_id).limit(1))
+        sources = statuses(request, session)
+    except SQLAlchemyError:
+        response.status_code = 503
+        return {"status": "not_ready", "database": "unavailable_or_migrations_pending"}
+    return {
+        "status": "degraded"
+        if any(row["freshness"] != "fresh" for row in sources)
+        else "ready",
+        "database": "ready",
+        "sources": sources,
+    }
+
+
+@api.get("/collector-status")
+def collector_status(request: Request, session: DB):
+    return {"items": statuses(request, session)}
+
+
+@api.get("/earnings")
+def earnings(session: DB, page: Paging, dates: DateParams, ticker: str | None = None):
+    stmt = select(EarningsEvent).where(
+        *date_window(EarningsEvent.report_date, *dates.checked())
+    )
+    if ticker:
+        stmt = stmt.where(EarningsEvent.ticker == ticker.upper())
+    return page.read(
+        session, stmt.order_by(EarningsEvent.report_date.desc(), EarningsEvent.id)
+    )
+
+
+@api.get("/earnings/{ticker}/latest")
+def latest_earnings(ticker: str, session: DB):
+    row = session.scalar(
+        select(EarningsEvent)
+        .where(EarningsEvent.ticker == ticker.upper())
+        .order_by(EarningsEvent.report_date.desc(), EarningsEvent.id.desc())
+        .limit(1)
+    )
+    if row is None:
+        raise HTTPException(404, "Ticker has no collected earnings")
+    result = session.scalar(
+        select(EarningsResult)
+        .where(EarningsResult.earnings_event_id == row.id)
+        .order_by(EarningsResult.fetched_at_utc.desc(), EarningsResult.id)
+        .limit(1)
+    )
+    return {"event": fields(row), "result": fields(result) if result else None}
+
+
+@api.get("/earnings/{ticker}/results")
+def earnings_results(ticker: str, session: DB, page: Paging, dates: DateParams):
+    stmt = (
+        select(EarningsResult)
+        .join(EarningsEvent)
+        .where(
+            EarningsEvent.ticker == ticker.upper(),
+            *date_window(EarningsEvent.report_date, *dates.checked()),
+        )
+        .order_by(EarningsEvent.report_date.desc(), EarningsResult.id)
+    )
+    rows = []
+    for result in session.scalars(stmt.offset(page.offset).limit(page.limit + 1)):
+        event = session.get(EarningsEvent, result.earnings_event_id)
+        rows.append(
+            {"ticker": event.ticker, "report_date": event.report_date, **fields(result)}
+        )
+    return page.envelope(rows)
+
+
+@api.get("/macro-events")
+def macro(request: Request, session: DB, page: Paging, dates: DateParams):
+    stmt = (
+        select(MacroEvent)
+        .where(macro_range(*dates.checked(), request.app.state.zone))
+        .order_by(
+            func.coalesce(MacroEvent.start_at_utc, MacroEvent.date_only), MacroEvent.id
+        )
+    )
+    return page.read(session, stmt)
+
+
+@api.get("/token-unlocks")
+def unlocks(session: DB, page: Paging, dates: DateParams, token: str | None = None):
+    stmt = select(TokenUnlock).where(
+        *date_window(TokenUnlock.unlock_date, *dates.checked())
+    )
+    if token:
+        stmt = stmt.where(TokenUnlock.token_canonical_id == token)
+    return page.read(session, stmt.order_by(TokenUnlock.unlock_date, TokenUnlock.id))
+
+
+CalendarType = Literal["earnings", "macro", "unlocks"]
+
+
+@api.get("/calendar")
+def calendar_view(
+    request: Request,
+    session: DB,
+    page: Paging,
+    dates: DateParams,
+    types: Annotated[list[CalendarType] | None, Query()] = None,
+    watchlist_only: bool = False,
+):
+    zone = request.app.state.zone
+    today = now_utc().astimezone(zone).date()
+    start, end = dates.checked()
+    if start is None:
+        start = end - timedelta(days=min(30, end.toordinal() - 1)) if end else today
+    if end is None:
+        end = start + timedelta(
+            days=min(30, date.max.toordinal() - start.toordinal() - 1)
+        )
+    if (end - start).days > 366:
+        raise HTTPException(422, "Calendar range cannot exceed 366 days")
+    selected_types = types or (
+        ["earnings", "unlocks"]
+        if watchlist_only
+        else [
+            "earnings",
+            "macro",
+            "unlocks",
+        ]
+    )
+    return page.envelope(
+        calendar(
+            session,
+            start,
+            end,
+            zone,
+            selected_types,
+            watchlist_only,
+            page.limit,
+            page.offset,
+        ),
+        timezone=str(zone),
+    )
+
+
+@api.get("/overview")
+def overview(request: Request, session: DB):
+    zone = request.app.state.zone
+    today = now_utc().astimezone(zone).date()
+    start = today - timedelta(days=today.weekday())
+    count = session.execute(
+        select(WatchlistItem.asset_type, func.count())
+        .where(WatchlistItem.active.is_(True))
+        .group_by(WatchlistItem.asset_type)
+    ).all()
+    return {
+        "week_start": start,
+        "timezone": str(zone),
+        "events": calendar(
+            session,
+            start,
+            start + timedelta(days=6),
+            zone,
+            ["earnings", "macro", "unlocks"],
+            True,
+            100,
+            0,
+        )[:100],
+        "watchlist_counts": {"stock": 0, "crypto": 0, **dict(count)},
+        "sources": statuses(request, session),
+        "news": {"items": [], "coverage": "not_collected"},
+        "alerts": {"items": [], "coverage": "not_collected"},
+    }
+
+
+@api.get("/watchlist")
+def watchlist(session: DB, page: Paging, active: bool | None = True):
+    stmt = select(WatchlistItem)
+    if active is not None:
+        stmt = stmt.where(WatchlistItem.active.is_(active))
+    return page.read(
+        session, stmt.order_by(WatchlistItem.asset_type, WatchlistItem.canonical_id)
+    )
+
+
+def lock_mutation(session):
+    if session.get_bind().dialect.name == "sqlite":
+        session.execute(text("BEGIN IMMEDIATE"))
+
+
+@api.post("/watchlist", dependencies=[Depends(local_write)])
+def add_watchlist(item: WatchItem, session: DB):
+    lock_mutation(session)
+    row = session.scalar(
+        select(WatchlistItem).filter_by(
+            asset_type=item.asset_type, canonical_id=item.canonical_id
+        )
+    )
+    if row is None:
+        row = WatchlistItem(
+            **item.model_dump(exclude={"aliases"}), aliases_json=item.aliases
+        )
+        session.add(row)
+    row.active = True
+    session.flush()
+    output = fields(row)
+    session.commit()
+    return output
+
+
+@api.delete(
+    "/watchlist/{item_id}", status_code=204, dependencies=[Depends(local_write)]
+)
+def remove_watchlist(item_id: int, session: DB):
+    row = session.get(WatchlistItem, item_id)
+    if row is None:
+        raise HTTPException(404, "Watchlist item not found")
+    row.active = False
+    session.commit()
+
+
+class MarketSelection(BaseModel, extra="forbid"):
+    gamma_market_id: MarketId
+    notes: str | None = Field(default=None, max_length=500)
+
+
+def selection(row, market):
+    return {
+        **fields(row),
+        "status": market.status if market else "pending_metadata",
+        "question": market.question if market else None,
+    }
+
+
+@api.get("/polymarket/watchlist")
+def market_watchlist(session: DB, page: Paging, active: bool = True):
+    stmt = (
+        select(FollowedMarket, Market)
+        .outerjoin(Market, Market.gamma_market_id == FollowedMarket.gamma_market_id)
+        .where(FollowedMarket.active.is_(active))
+        .order_by(FollowedMarket.added_at_utc, FollowedMarket.gamma_market_id)
+    )
+    return page.envelope(
+        [
+            selection(row, market)
+            for row, market in session.execute(
+                stmt.offset(page.offset).limit(page.limit + 1)
+            )
+        ]
+    )
+
+
+@api.post("/polymarket/watchlist", dependencies=[Depends(local_write)])
+def add_market(item: MarketSelection, session: DB):
+    lock_mutation(session)
+    row = session.get(FollowedMarket, item.gamma_market_id)
+    if row is None or not row.active:
+        count = session.scalar(
+            select(func.count())
+            .select_from(FollowedMarket)
+            .where(FollowedMarket.active.is_(True))
+        )
+        if count >= 20:
+            raise HTTPException(
+                409, "The Polymarket watchlist is limited to 20 active markets"
+            )
+    if row is None:
+        row = FollowedMarket(gamma_market_id=item.gamma_market_id)
+        session.add(row)
+    row.active = True
+    if "notes" in item.model_fields_set:
+        row.notes = item.notes
+    market = session.scalar(
+        select(Market).filter_by(gamma_market_id=item.gamma_market_id)
+    )
+    output = selection(row, market)
+    session.commit()
+    return output
+
+
+@api.delete(
+    "/polymarket/watchlist/{gamma_market_id}",
+    status_code=204,
+    dependencies=[Depends(local_write)],
+)
+def remove_market(gamma_market_id: MarketId, session: DB):
+    row = session.get(FollowedMarket, gamma_market_id)
+    if row is None:
+        raise HTTPException(404, "Market not in watchlist")
+    row.active = False
+    session.commit()
+
+
+@api.get("/polymarket/markets")
+def markets(
+    request: Request,
+    session: DB,
+    page: Paging,
+    dates: DateParams,
+    q: Annotated[str | None, Query(max_length=100)] = None,
+    category: str | None = None,
+    watchlist_only: bool = True,
+    status: Literal["open", "closed", "resolved", "suspended"] | None = None,
+):
+    stmt = select(Market, FollowedMarket.active).outerjoin(
+        FollowedMarket, FollowedMarket.gamma_market_id == Market.gamma_market_id
+    )
+    if watchlist_only:
+        stmt = stmt.where(FollowedMarket.active.is_(True))
+    if q:
+        stmt = stmt.where(Market.question.icontains(q, autoescape=True))
+    if category:
+        stmt = stmt.where(func.lower(Market.category) == category.lower())
+    if status:
+        stmt = stmt.where(Market.status == status)
+    start, end = dates.checked()
+    floor, ceiling = utc_window(start, end, request.app.state.zone)
+    if floor:
+        stmt = stmt.where(Market.end_at_utc >= floor)
+    if ceiling:
+        stmt = stmt.where(Market.end_at_utc < ceiling)
+    rows = list(
+        session.execute(
+            stmt.order_by(Market.id).offset(page.offset).limit(page.limit + 1)
+        )
+    )
+    now = now_utc()
+    seconds = request.app.state.sources.polymarket_sample_seconds
+    return page.envelope(
+        [
+            {
+                **fields(row),
+                "watched": bool(active),
+                "metadata_freshness": (
+                    "fresh"
+                    if now - row.last_metadata_at_utc
+                    <= timedelta(
+                        minutes=2
+                        * request.app.state.sources.polymarket_metadata_minutes
+                    )
+                    else "stale"
+                ),
+                "outcomes": market_outcomes(session, row, now, seconds)
+                if index < page.limit
+                else [],
+            }
+            for index, (row, active) in enumerate(rows)
+        ]
+    )
+
+
+@api.get("/polymarket/markets/{gamma_market_id}/history")
+def history(
+    gamma_market_id: MarketId,
+    session: DB,
+    page: Paging,
+    range_: Annotated[Literal["24h", "7d", "30d", "90d"], Query(alias="range")] = "7d",
+    outcome_id: int | None = None,
+):
+    market = session.scalar(select(Market).filter_by(gamma_market_id=gamma_market_id))
+    if market is None:
+        raise HTTPException(404, "Market metadata not found")
+    durations = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}
+    stmt = (
+        select(Snapshot)
+        .join(Outcome)
+        .where(
+            Outcome.market_id == market.id,
+            Snapshot.sampled_at_utc >= now_utc() - timedelta(days=durations[range_]),
+        )
+    )
+    if outcome_id is not None:
+        stmt = stmt.where(Outcome.id == outcome_id)
+    return {
+        **page.read(
+            session, stmt.order_by(Snapshot.sampled_at_utc.desc(), Snapshot.id.desc())
+        ),
+        "gamma_market_id": gamma_market_id,
+        "outcomes": [
+            fields(row)
+            for row in session.scalars(
+                select(Outcome)
+                .where(Outcome.market_id == market.id)
+                .order_by(Outcome.sort_order, Outcome.id)
+            )
+        ],
+    }
+
+
+@api.get("/news")
+@api.get("/security-incidents")
+@api.get("/alerts")
+def future_collection(page: Paging, dates: DateParams):
+    dates.checked()
+    return page.envelope([], coverage="not_collected")
+
+
+app = create_app()
