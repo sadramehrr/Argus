@@ -9,6 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
+from backend.app.adapters.polymarket import search_markets
 from backend.app.collectors.polymarket import PolymarketJobs
 from backend.app.config import Settings, Sources
 from backend.app.db import MacroEvent, make_engine
@@ -175,6 +176,18 @@ def test_snapshot_deltas_tolerance_and_basis(phase2):
     yes = next(item for item in outcomes if item["asset_id"] == "111")
     assert yes["change_24h"]["change_pp"] == 15
     assert yes["change_7d"]["status"] == "insufficient_history"
+    chart = client.get(
+        f"{BASE}/markets/10/history",
+        params={"outcome_id": yes["id"], "range": "24h", "chart_points": 2},
+    ).json()
+    assert [sample["probability_ppm"] for sample in chart["items"]] == [
+        500_000,
+        600_000,
+    ]
+    assert (
+        client.get(f"{BASE}/markets/10/history", params={"chart_points": 2}).status_code
+        == 422
+    )
 
 
 def test_local_api_health_and_calendar_timezone(phase2):
@@ -238,3 +251,53 @@ def test_selection_limit_and_idempotency(phase2):
         client.post(f"{BASE}/watchlist", json={"gamma_market_id": "21"}).status_code
         == 200
     )
+
+
+def test_public_search_returns_nested_open_market_ids():
+    active = {"id": "123", "question": "A market?", "active": True}
+    closed = {"id": "124", "question": "Closed?", "closed": True}
+
+    def respond(request):
+        assert request.url.path == "/public-search"
+        assert request.url.params["q"] == "a market"
+        assert request.url.params["page"] == "2"
+        return httpx.Response(
+            200,
+            json={
+                "events": [
+                    {"id": "50", "title": "Event", "markets": [active, closed, active]}
+                ],
+                "pagination": {"hasMore": True},
+            },
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        assert search_markets(client, "a market", 2) == {
+            "items": [
+                {
+                    "gamma_market_id": "123",
+                    "question": "A market?",
+                    "event_title": "Event",
+                    "end_at_utc": None,
+                }
+            ],
+            "has_more": True,
+        }
+
+
+def test_dashboard_api_origin_and_filters(phase2):
+    client, _ = phase2
+    allowed = {"Origin": "http://127.0.0.1:3000"}
+    selection = client.post(
+        f"{BASE}/watchlist", json={"gamma_market_id": "123"}, headers=allowed
+    )
+    assert selection.status_code == 200
+    assert selection.headers["Access-Control-Allow-Origin"] == allowed["Origin"]
+    assert client.get(f"{BASE}/search", params={"q": "  x  "}).status_code == 422
+    params = {
+        "start": "2026-11-23",
+        "end": "2026-11-23",
+        "types": "macro",
+        "watchlist_item_id": 1,
+    }
+    assert client.get("/api/v1/calendar", params=params).json()["items"] == []

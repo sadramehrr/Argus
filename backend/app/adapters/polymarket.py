@@ -23,6 +23,46 @@ def array(value) -> list:
     return value
 
 
+def search_markets(client, query: str, page: int):
+    data = get(
+        client,
+        f"{GAMMA}/public-search",
+        params={
+            "q": query,
+            "page": page,
+            "limit_per_type": 10,
+            "keep_closed_markets": 0,
+            "search_tags": "false",
+            "search_profiles": "false",
+        },
+    ).json()
+    items = {}
+    for event in data.get("events") or []:
+        for market in event.get("markets") or []:
+            market_id = str(market.get("id", ""))
+            if not market_id.isascii() or not market_id.isdecimal():
+                continue
+            if (
+                market.get("closed")
+                or market.get("active") is False
+                or not market.get("question")
+            ):
+                continue
+            items.setdefault(
+                market_id,
+                {
+                    "gamma_market_id": market_id,
+                    "question": market["question"],
+                    "event_title": event.get("title"),
+                    "end_at_utc": market.get("endDate"),
+                },
+            )
+    return {
+        "items": list(items.values())[:100],
+        "has_more": bool((data.get("pagination") or {}).get("hasMore")) and page < 20,
+    }
+
+
 def number(value) -> Decimal | None:
     if value is None or value == "":
         return None

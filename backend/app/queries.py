@@ -71,6 +71,8 @@ def calendar(
     watchlist_only,
     limit,
     offset,
+    *,
+    watchlist_item_id=None,
 ):
     rows = []
     if "earnings" in types:
@@ -81,6 +83,8 @@ def calendar(
             from backend.app.db import WatchlistItem
 
             stmt = stmt.join(WatchlistItem).where(WatchlistItem.active.is_(True))
+        if watchlist_item_id is not None:
+            stmt = stmt.where(EarningsEvent.watchlist_item_id == watchlist_item_id)
         rows.extend(
             {
                 "type": "earnings",
@@ -90,7 +94,7 @@ def calendar(
             }
             for row in session.scalars(stmt)
         )
-    if "macro" in types:
+    if "macro" in types and watchlist_item_id is None:
         rows.extend(
             {
                 "type": "macro",
@@ -109,6 +113,8 @@ def calendar(
 
             stmt = stmt.join(WatchlistItem).where(WatchlistItem.active.is_(True))
         floor, ceiling = utc_window(start, end, zone)
+        if watchlist_item_id is not None:
+            stmt = stmt.where(TokenUnlock.watchlist_item_id == watchlist_item_id)
         from sqlalchemy import and_, or_
 
         stmt = stmt.where(

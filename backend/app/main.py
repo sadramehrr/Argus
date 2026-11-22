@@ -4,6 +4,7 @@ from datetime import date, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
+import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -12,6 +13,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
+from backend.app.adapters.http import SourceError
+from backend.app.adapters.polymarket import search_markets
 from backend.app.collector_status import intervals, status_for
 from backend.app.config import MarketId, Settings, WatchItem, load_sources
 from backend.app.db import (
@@ -91,7 +94,7 @@ def local_write(request: Request):
     origins = {
         "http://127.0.0.1:8000",
         "http://localhost:8000",
-        request.app.state.frontend_origin,
+        *request.app.state.frontend_origins,
     }
     if client is None or client.host not in {*LOCAL_HOSTS, "::1"}:
         raise HTTPException(403, "Local access required")
@@ -101,13 +104,17 @@ def local_write(request: Request):
 
 def create_app(settings: Settings | None = None):
     settings = settings or Settings()
+    origins = {settings.frontend_origin}
+    local_origins = {"http://localhost:3000", "http://127.0.0.1:3000"}
+    if settings.frontend_origin in local_origins:
+        origins = local_origins
 
     @asynccontextmanager
     async def lifespan(app):
         app.state.engine = make_engine(settings.database_url)
         app.state.zone = ZoneInfo(settings.app_timezone)
         app.state.sources = load_sources(settings)
-        app.state.frontend_origin = settings.frontend_origin
+        app.state.frontend_origins = origins
         try:
             yield
         finally:
@@ -118,9 +125,10 @@ def create_app(settings: Settings | None = None):
     )
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=[settings.frontend_origin],
+        allow_origins=sorted(origins),
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type"],
+        expose_headers=["Retry-After"],
     )
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=LOCAL_HOSTS)
     app.include_router(api)
@@ -244,6 +252,7 @@ def calendar_view(
     dates: DateParams,
     types: Annotated[list[CalendarType] | None, Query()] = None,
     watchlist_only: bool = False,
+    watchlist_item_id: Annotated[int | None, Query(ge=1)] = None,
 ):
     zone = request.app.state.zone
     today = now_utc().astimezone(zone).date()
@@ -275,6 +284,7 @@ def calendar_view(
             watchlist_only,
             page.limit,
             page.offset,
+            watchlist_item_id=watchlist_item_id,
         ),
         timezone=str(zone),
     )
@@ -428,6 +438,34 @@ def remove_market(gamma_market_id: MarketId, session: DB):
     session.commit()
 
 
+@api.get("/polymarket/search")
+def search_polymarket(
+    q: Annotated[str, Query(min_length=3, max_length=100)],
+    page: Annotated[int, Query(ge=1, le=20)] = 1,
+):
+    query = q.strip()
+    if len(query) < 3:
+        raise HTTPException(422, "Enter at least three characters")
+    try:
+        with httpx.Client(timeout=5) as client:
+            return search_markets(client, query, page)
+    except SourceError as error:
+        if error.code == "rate_limited":
+            wait = max(1, int((error.retry_at - now_utc()).total_seconds()))
+            raise HTTPException(
+                429,
+                "Polymarket search is rate limited",
+                headers={"Retry-After": str(wait)},
+            ) from None
+        raise HTTPException(
+            503, "Polymarket search is temporarily unavailable"
+        ) from None
+    except (ValueError, AttributeError, TypeError):
+        raise HTTPException(
+            502, "Polymarket returned an invalid search response"
+        ) from None
+
+
 @api.get("/polymarket/markets")
 def markets(
     request: Request,
@@ -493,6 +531,7 @@ def history(
     page: Paging,
     range_: Annotated[Literal["24h", "7d", "30d", "90d"], Query(alias="range")] = "7d",
     outcome_id: int | None = None,
+    chart_points: Annotated[int | None, Query(ge=2, le=500)] = None,
 ):
     market = session.scalar(select(Market).filter_by(gamma_market_id=gamma_market_id))
     if market is None:
@@ -508,6 +547,20 @@ def history(
     )
     if outcome_id is not None:
         stmt = stmt.where(Outcome.id == outcome_id)
+    if chart_points is not None:
+        if outcome_id is None or range_ not in {"24h", "7d"}:
+            raise HTTPException(
+                422, "Chart sampling requires an outcome and a 24h or 7d range"
+            )
+        samples = session.scalars(
+            stmt.order_by(Snapshot.sampled_at_utc, Snapshot.id)
+        ).all()
+        if len(samples) > chart_points:
+            samples = [
+                samples[index * (len(samples) - 1) // (chart_points - 1)]
+                for index in range(chart_points)
+            ]
+        return {"items": [fields(sample) for sample in samples], "next_offset": None}
     return {
         **page.read(
             session, stmt.order_by(Snapshot.sampled_at_utc.desc(), Snapshot.id.desc())
