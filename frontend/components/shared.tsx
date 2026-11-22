@@ -12,11 +12,11 @@ export function State({ children, error = false }: { children: ReactNode; error?
 
 export function Badge({ value }: { value: string }) {
   const className = value === "fresh" || value === "open" ? "badge positive" :
-    ["stale", "tentative", "pending_metadata", "partial"].includes(value) ? "badge caution" : "badge";
+    ["stale", "tentative", "pending_metadata", "partial", "reported", "unavailable"].includes(value) ? "badge caution" : "badge";
   return <span className={className}>{value.replaceAll("_", " ")}</span>;
 }
 
-const labels = { earnings: "Earnings", macro: "Macro", unlocks: "Token unlock" };
+const labels = { earnings: "Earnings", macro: "Macro", unlocks: "Token unlock", protocol: "Upgrade" };
 
 export function EventList({ items, timezone }: { items: CalendarEvent[]; timezone: string }) {
   if (!items.length) return <State>No events in this date range.</State>;
@@ -30,7 +30,7 @@ export function EventList({ items, timezone }: { items: CalendarEvent[]; timezon
         <div className="event-date"><strong>{date}{until}</strong>
           <span>{time ? timeLabel(time, timezone) : "Date only"}</span></div>
         <div className="row-main"><strong><External url={item.source_url}>{title}</External></strong>
-          <span>{labels[item.type]}{item.amount_decimal_text && item.amount_unit
+          <span>{item.event_type === "governance_vote" ? "Vote deadline" : labels[item.type]}{item.amount_decimal_text && item.amount_unit
             ? ` · ${item.amount_decimal_text} ${item.amount_unit}` : ""}</span></div>
         <Badge value={item.status} />
       </li>;

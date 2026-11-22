@@ -1,7 +1,8 @@
 export type Page<T> = { items: T[]; next_offset: number | null; coverage?: string };
 export type Source = { job: string; freshness: string; last_success_at_utc?: string | null; error?: string | null };
 export type CalendarEvent = {
-  id: number; type: "earnings" | "macro" | "unlocks"; date: string; at_utc: string | null;
+  id: number; type: "earnings" | "macro" | "unlocks" | "protocol"; date: string; at_utc: string | null;
+  event_type?: "upgrade" | "governance_vote";
   report_at_utc?: string | null; end_date?: string | null;
   title?: string; ticker?: string; token_canonical_id?: string; status: string;
   watchlist_item_id?: number | null; source_url?: string; source_name?: string;
@@ -10,8 +11,14 @@ export type CalendarEvent = {
 export type Overview = { week_start: string; timezone: string; events: CalendarEvent[];
   sources: Source[]; watchlist_counts: { stock: number; crypto: number };
   news: Page<Notice>; alerts: Page<Notice> };
-export type Notice = { id: number; title: string; source_url?: string; published_at_utc?: string;
-  created_at_utc?: string; status?: string };
+export type Notice = {
+  id: number; title?: string; headline?: string; source_url?: string; source_name?: string;
+  published_at_utc?: string | null; created_at_utc?: string; event_at_utc?: string | null;
+  occurred_at_utc?: string | null; discovered_at_utc?: string | null; source_published_at_utc?: string | null;
+  starts_at_utc?: string | null; ends_at_utc?: string | null; evidence_urls_json?: string[];
+  status?: string; incident_status?: string; match_confidence?: string; category?: string;
+  type?: "upgrade" | "governance_vote";
+};
 export type Asset = { id: number; asset_type: "stock" | "crypto"; symbol: string; canonical_id: string;
   name: string; tradingview_symbol: string | null; exchange: string | null };
 export type Selection = { gamma_market_id: string; question: string | null; status: string;
@@ -27,7 +34,8 @@ export type SearchResult = { gamma_market_id: string; question: string; event_ti
   end_at_utc: string | null };
 export type SearchPage = { items: SearchResult[]; has_more: boolean };
 
-const origin = (process.env.NEXT_PUBLIC_API_ORIGIN || "http://127.0.0.1:8000").replace(/\/$/, "");
+const configuredOrigin = process.env.NEXT_PUBLIC_API_ORIGIN || "http://127.0.0.1:8000";
+const origin = configuredOrigin === "same-origin" ? "" : configuredOrigin.replace(/\/$/, "");
 
 export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   const timeout = AbortSignal.timeout(18_000);

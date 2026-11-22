@@ -2,10 +2,11 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { api, dateLabel, errorText, timeLabel, type Asset, type CalendarEvent,
-  type Market, type Notice, type Overview, type Page } from "../lib/api";
+  type Market, type Overview, type Page } from "../lib/api";
 import { useResource } from "../lib/use-resource";
 import { Badge, EventList, External, State } from "./shared";
 import { Markets, probability } from "./markets";
+import { NewsPanel, NoticeRows } from "./news";
 import Widget from "./widget";
 
 const tabs = {
@@ -96,6 +97,14 @@ function OverviewPanel({ resource, zone }: { resource: ReturnType<typeof useReso
           })}</ul>
         </section>
       </div>
+      {!!resource.data.alerts.items.length && <section className="panel">
+        <div className="panel-head"><h2>New alerts</h2><a href="#news">News &amp; Alerts</a></div>
+        <NoticeRows items={resource.data.alerts.items} zone={zone} />
+      </section>}
+      {!!resource.data.news.items.length && <section className="panel">
+        <div className="panel-head"><h2>Latest headlines</h2><a href="#news">All news</a></div>
+        <NoticeRows items={resource.data.news.items} zone={zone} />
+      </section>}
       <details className="panel disclosure">
         <summary>Data sources <span>{fresh} current</span></summary>
         <ul className="rows">{sources.map(source => <li className="data-row" key={source.job}>
@@ -139,6 +148,7 @@ function CalendarPanel({ zone }: { zone: string }) {
         }}>
           <option value="">All types</option><option value="earnings">Earnings</option>
           <option value="macro">Macro</option><option value="unlocks">Token unlocks</option>
+          <option value="protocol">Protocol events</option>
         </select></label>
         <label>Asset<select value={filters.asset} disabled={filters.type === "macro"}
           onChange={event => update("asset", event.target.value)}>
@@ -235,32 +245,4 @@ function WatchlistPanel() {
       <button className="text-button" disabled={mutation.busy} onClick={() => void remove(current)}>Remove asset</button>
     </div><Widget kind="chart" symbol={current.tradingview_symbol} /></section>}
   </>;
-}
-
-const noticeSections = [
-  { name: "News", path: "/news" },
-  { name: "Alerts", path: "/alerts" },
-  { name: "Security incidents", path: "/security-incidents" },
-];
-
-function NoticePanel({ name, path, zone }: { name: string; path: string; zone: string }) {
-  const resource = useResource<Page<Notice>>(path);
-  return <section className="panel">
-    <div className="panel-head"><h2>{name}</h2></div>
-    {resource.pending && <State>Loading…</State>}
-    {resource.error && <State error>{resource.error} <button className="text-button" onClick={resource.reload}>Retry</button></State>}
-    {resource.data?.items.length === 0 && <State>{resource.data.coverage === "not_collected" ? "Collection starts in Phase 4." : "Nothing to show."}</State>}
-    <ul className="rows">{resource.data?.items.map(item => {
-      const at = item.published_at_utc || item.created_at_utc;
-      return <li className="data-row" key={item.id}><div className="row-main">
-        <strong><External url={item.source_url}>{item.title}</External></strong>
-        {at && <span>{dateLabel(at, zone)} · {timeLabel(at, zone)}</span>}</div>
-        {item.status && <Badge value={item.status} />}
-      </li>;
-    })}</ul>
-  </section>;
-}
-
-function NewsPanel({ zone }: { zone: string }) {
-  return <div className="notice-grid">{noticeSections.map(item => <NoticePanel key={item.path} {...item} zone={zone} />)}</div>;
 }
