@@ -1,10 +1,11 @@
 from alembic import context
 from backend.app.config import Settings
 from backend.app.db import make_engine
-from backend.app.polymarket_models import Market
+from backend.app.feed_models import Alert
+from backend.app.polymarket_models import Market  # noqa: F401 - Register table models.
 
 engine = make_engine(Settings().database_url)
-metadata = Market.metadata
+metadata = Alert.metadata
 
 if context.is_offline_mode():
     context.configure(url=engine.url, target_metadata=metadata, literal_binds=True)

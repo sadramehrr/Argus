@@ -12,6 +12,10 @@ def intervals(sources):
         "unlocks": sources.unlocks_hours * 3600,
         "polymarket_metadata": sources.polymarket_metadata_minutes * 60,
         "polymarket_prices": sources.polymarket_sample_seconds,
+        "news": sources.feed_minutes * 60,
+        "curated_events": sources.feed_minutes * 60,
+        "governance": sources.feed_minutes * 60,
+        "alerts": sources.feed_minutes * 60,
     }
 
 

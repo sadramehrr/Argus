@@ -5,6 +5,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import select
 
 from backend.app.db import EarningsEvent, MacroEvent, TokenUnlock
+from backend.app.feed_models import ProtocolEvent
 from backend.app.polymarket_models import Outcome, Snapshot
 
 
@@ -139,6 +140,37 @@ def calendar(
                 **fields(row),
             }
             for row in session.scalars(stmt)
+        )
+    if "protocol" in types:
+        from sqlalchemy import case, func
+
+        from backend.app.db import WatchlistItem
+
+        stamp = case(
+            (ProtocolEvent.type == "governance_vote", ProtocolEvent.ends_at_utc),
+            else_=func.coalesce(ProtocolEvent.starts_at_utc, ProtocolEvent.ends_at_utc),
+        )
+        floor, ceiling = utc_window(start, end, zone)
+        stmt = (
+            select(ProtocolEvent, stamp)
+            .join(WatchlistItem)
+            .where(
+                WatchlistItem.active.is_(True),
+                stamp >= floor,
+                stamp < ceiling,
+            )
+        )
+        if watchlist_item_id is not None:
+            stmt = stmt.where(ProtocolEvent.watchlist_item_id == watchlist_item_id)
+        rows.extend(
+            {
+                **fields(row),
+                "type": "protocol",
+                "event_type": row.type,
+                "date": at.astimezone(zone).date(),
+                "at_utc": at,
+            }
+            for row, at in session.execute(stmt)
         )
     rows.sort(
         key=lambda row: (

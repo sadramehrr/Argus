@@ -2,6 +2,7 @@
 !.env.example
 watchlist.yaml
 config/sources.yaml
+config/watchlist.yaml
 data/
 logs/
 *.db

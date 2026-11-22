@@ -26,6 +26,13 @@ from backend.app.db import (
     make_engine,
     now_utc,
 )
+from backend.app.feed_models import Alert, ProtocolEvent
+from backend.app.feed_queries import (
+    alerts_query,
+    news_query,
+    security_query,
+    when_between,
+)
 from backend.app.polymarket_models import FollowedMarket, Market, Outcome, Snapshot
 from backend.app.queries import (
     calendar,
@@ -126,7 +133,7 @@ def create_app(settings: Settings | None = None):
     app.add_middleware(
         CORSMiddleware,
         allow_origins=sorted(origins),
-        allow_methods=["GET", "POST", "DELETE"],
+        allow_methods=["GET", "POST", "DELETE", "PATCH"],
         allow_headers=["Content-Type"],
         expose_headers=["Retry-After"],
     )
@@ -150,6 +157,7 @@ def ready(request: Request, response: Response, session: DB):
     try:
         session.execute(select(Market.id).limit(1))
         session.execute(select(FollowedMarket.gamma_market_id).limit(1))
+        session.execute(select(Alert.id).limit(1))
         sources = statuses(request, session)
     except SQLAlchemyError:
         response.status_code = 503
@@ -241,7 +249,7 @@ def unlocks(session: DB, page: Paging, dates: DateParams, token: str | None = No
     return page.read(session, stmt.order_by(TokenUnlock.unlock_date, TokenUnlock.id))
 
 
-CalendarType = Literal["earnings", "macro", "unlocks"]
+CalendarType = Literal["earnings", "macro", "unlocks", "protocol"]
 
 
 @api.get("/calendar")
@@ -266,12 +274,13 @@ def calendar_view(
     if (end - start).days > 366:
         raise HTTPException(422, "Calendar range cannot exceed 366 days")
     selected_types = types or (
-        ["earnings", "unlocks"]
+        ["earnings", "unlocks", "protocol"]
         if watchlist_only
         else [
             "earnings",
             "macro",
             "unlocks",
+            "protocol",
         ]
     )
     return page.envelope(
@@ -300,6 +309,7 @@ def overview(request: Request, session: DB):
         .where(WatchlistItem.active.is_(True))
         .group_by(WatchlistItem.asset_type)
     ).all()
+    source_states = statuses(request, session)
     return {
         "week_start": start,
         "timezone": str(zone),
@@ -308,15 +318,29 @@ def overview(request: Request, session: DB):
             start,
             start + timedelta(days=6),
             zone,
-            ["earnings", "macro", "unlocks"],
+            ["earnings", "macro", "unlocks", "protocol"],
             True,
             100,
             0,
         )[:100],
         "watchlist_counts": {"stock": 0, "crypto": 0, **dict(count)},
-        "sources": statuses(request, session),
-        "news": {"items": [], "coverage": "not_collected"},
-        "alerts": {"items": [], "coverage": "not_collected"},
+        "sources": source_states,
+        "news": {
+            "items": [
+                fields(row)
+                for row in session.scalars(news_query((None, None), zone).limit(5))
+            ],
+            "coverage": coverage(source_states, "news"),
+        },
+        "alerts": {
+            "items": [
+                fields(row)
+                for row in session.scalars(
+                    alerts_query((None, None), zone, "new").limit(5)
+                )
+            ],
+            "coverage": coverage(source_states, "alerts"),
+        },
     }
 
 
@@ -577,12 +601,103 @@ def history(
     }
 
 
+def coverage(sources, *names):
+    values = {row["freshness"] for row in sources if row["job"] in names}
+    if "fresh" in values:
+        return "fresh" if values == {"fresh"} else "partial"
+    if "stale" in values:
+        return "stale"
+    return "unavailable" if "unavailable" in values else "not_collected"
+
+
 @api.get("/news")
+def news(
+    request: Request,
+    session: DB,
+    page: Paging,
+    dates: DateParams,
+    category: Literal["stock", "crypto", "etf", "regulation", "other"] | None = None,
+):
+    stmt = news_query(dates.checked(), request.app.state.zone, category)
+    return {
+        **page.read(session, stmt),
+        "coverage": coverage(statuses(request, session), "news"),
+    }
+
+
 @api.get("/security-incidents")
+def security(
+    request: Request,
+    session: DB,
+    page: Paging,
+    dates: DateParams,
+    status: Literal["reported", "confirmed", "resolved", "retracted"] | None = None,
+):
+    stmt = security_query(dates.checked(), request.app.state.zone, status)
+    return {
+        **page.read(session, stmt),
+        "coverage": coverage(statuses(request, session), "curated_events"),
+    }
+
+
+@api.get("/protocol-events")
+def protocol_events(
+    request: Request,
+    session: DB,
+    page: Paging,
+    dates: DateParams,
+    event_type: Literal["upgrade", "governance_vote"] | None = None,
+):
+    stamp = func.coalesce(ProtocolEvent.ends_at_utc, ProtocolEvent.starts_at_utc)
+    stmt = (
+        select(ProtocolEvent).join(WatchlistItem).where(WatchlistItem.active.is_(True))
+    )
+    if event_type is not None:
+        stmt = stmt.where(ProtocolEvent.type == event_type)
+    stmt = when_between(stmt, stamp, dates.checked(), request.app.state.zone).order_by(
+        stamp.desc().nulls_last(), ProtocolEvent.id.desc()
+    )
+    jobs = (
+        ("curated_events",)
+        if event_type == "upgrade"
+        else ("governance",)
+        if event_type == "governance_vote"
+        else ("curated_events", "governance")
+    )
+    return {
+        **page.read(session, stmt),
+        "coverage": coverage(statuses(request, session), *jobs),
+    }
+
+
 @api.get("/alerts")
-def future_collection(page: Paging, dates: DateParams):
-    dates.checked()
-    return page.envelope([], coverage="not_collected")
+def alerts(
+    request: Request,
+    session: DB,
+    page: Paging,
+    dates: DateParams,
+    status: Literal["new", "read", "dismissed"] | None = None,
+):
+    stmt = alerts_query(dates.checked(), request.app.state.zone, status)
+    return {
+        **page.read(session, stmt),
+        "coverage": coverage(statuses(request, session), "alerts"),
+    }
+
+
+class AlertUpdate(BaseModel, extra="forbid"):
+    status: Literal["new", "read", "dismissed"]
+
+
+@api.patch("/alerts/{alert_id}", dependencies=[Depends(local_write)])
+def update_alert(alert_id: int, item: AlertUpdate, session: DB):
+    row = session.get(Alert, alert_id)
+    if row is None:
+        raise HTTPException(404, "Alert not found")
+    row.status = item.status
+    result = fields(row)
+    session.commit()
+    return result
 
 
 app = create_app()

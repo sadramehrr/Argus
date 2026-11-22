@@ -1,0 +1,6 @@
+# Store owner-reviewed source links in data/curated_events.yaml.
+# Each incident needs id, asset_key, title and source_url; status defaults to reported.
+# A confirmed/resolved/retracted entry also requires primary_confirmation_url.
+# Upgrade rows need id, asset_key, title, source_url and status; add offset-aware starts_at/ends_at if known.
+incidents: []
+upgrades: []

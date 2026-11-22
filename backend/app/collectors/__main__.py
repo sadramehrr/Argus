@@ -3,6 +3,7 @@ import json
 import logging
 import os
 from contextlib import contextmanager
+from datetime import timedelta
 from functools import partial
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -13,6 +14,7 @@ from sqlalchemy.orm import sessionmaker
 
 from backend.app.adapters.unlocks import CuratedUnlocks
 from backend.app.collector_status import intervals, status_for
+from backend.app.collectors.feeds import FeedJobs
 from backend.app.collectors.jobs import Jobs
 from backend.app.collectors.polymarket import PolymarketJobs, seed_markets
 from backend.app.config import Settings, load_sources
@@ -59,6 +61,10 @@ def main() -> int:
             "unlocks",
             "polymarket_metadata",
             "polymarket_prices",
+            "news",
+            "curated_events",
+            "governance",
+            "alerts",
         ),
     )
     mode.add_argument("--status", action="store_true")
@@ -81,6 +87,7 @@ def main() -> int:
     ) as client:
         jobs = Jobs(sessions, settings, client, CuratedUnlocks(settings.unlocks_path))
         polymarket = PolymarketJobs(sessions, client, sources)
+        feeds = FeedJobs(sessions, client, settings, sources)
         collectors = {
             "polymarket_metadata": polymarket.metadata,
             "polymarket_prices": polymarket.prices,
@@ -89,6 +96,10 @@ def main() -> int:
             "bls": partial(jobs.macro, "bls"),
             "fed": partial(jobs.macro, "fed"),
             "unlocks": jobs.import_unlocks,
+            "news": feeds.news,
+            "curated_events": feeds.curated,
+            "governance": feeds.governance,
+            "alerts": feeds.alerts,
         }
         if args.status:
             with sessions() as session:
@@ -131,7 +142,7 @@ def main() -> int:
                 },
             )
             start = now_utc()
-            for name, collect in collectors.items():
+            for index, (name, collect) in enumerate(collectors.items()):
                 scheduler.add_job(
                     jobs.run,
                     "interval",
@@ -139,7 +150,7 @@ def main() -> int:
                     seconds=cadence[name],
                     jitter=2 if name == "polymarket_metadata" else None,
                     id=name,
-                    next_run_time=start,
+                    next_run_time=start + timedelta(milliseconds=index),
                 )
             try:
                 scheduler.start()
