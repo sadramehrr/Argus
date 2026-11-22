@@ -1,0 +1,11 @@
+items:
+  - asset_type: stock
+    symbol: AAPL
+    canonical_id: NASDAQ:AAPL
+    name: Apple
+    exchange: NASDAQ
+    tradingview_symbol: NASDAQ:AAPL
+  - asset_type: crypto
+    symbol: ETH
+    canonical_id: ethereum
+    name: Ethereum
