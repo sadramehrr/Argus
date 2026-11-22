@@ -17,3 +17,5 @@ __pycache__/
 *.collector.lock
 node_modules/
 .next/
+*.tsbuildinfo
+next-env.d.ts

@@ -1,6 +1,6 @@
 # PLAN.md — Personal Market Intelligence Hub
 
-**Status:** Phases 1–2 implemented. Phase 3 awaits owner approval.
+**Status:** Phases 1–3 implemented. Phase 4 awaits owner approval.
 
 **Last source review:** 2026-11-22. **Intended use:** single-user, local/private, read-only market intelligence.  
 **Purpose:** collect, organize, and retrieve facts about stocks, macroeconomic events, crypto, and selected Polymarket markets. No technical analysis, execution, wallets, private keys, or buy/sell advice.
@@ -306,4 +306,26 @@ Use the interactive API docs at `http://127.0.0.1:8000/docs`. The Polymarket wat
 
 The worker samples only active selections with open markets and usable metadata. Sampling defaults to 60 seconds; set `polymarket_sample_seconds: 30` in `config/sources.yaml` for 30-second polling. Storage is one midpoint per outcome and minute. The watchlist accepts up to 20 active selections, and the optional YAML ID list is a one-time seed. Historic markets remain queryable with `watchlist_only=false`; deactivate does not delete snapshots. The normal retention window is 90 days. The history endpoint takes the stable Gamma ID and supports `range=24h|7d|30d|90d` plus pagination. Changes use percentage points and return `insufficient_history` if no comparable sample exists.
 
-Start Phase 3 only after owner approval.
+## 14. Phase 3 dashboard runbook
+
+Start the API and collector from the repository root as shown in Phase 2. With Node.js 20.9 or later, start the dashboard in a separate PowerShell terminal.
+
+```powershell
+Set-Location frontend
+npm.cmd ci
+$env:NEXT_TELEMETRY_DISABLED = '1'
+npm.cmd run dev
+```
+
+Open `http://127.0.0.1:3000`. The frontend uses the local API at port 8000 by default. If changing the API origin, use `NEXT_PUBLIC_API_ORIGIN` from `frontend/.env.example`. Keep both servers bound to loopback and keep the API's `FRONTEND_ORIGIN` aligned with the dashboard origin.
+
+The five tabs expose the local calendar, asset watchlist, Polymarket, and the coverage status for news and alerts. TradingView charts and the optional market overview and economic calendar are loaded when opened. Earnings listings use the local calendar.
+
+In Polymarket, open **Search markets** and search for an open market. **Add market** stores the Gamma market ID. The first price appears after the worker retrieves metadata and samples the market. Use **Removed** to reopen saved history or restore a selection. The history chart uses sampled midpoints, with 24-hour and 7-day views.
+
+```powershell
+npm.cmd run build
+npm.cmd run typecheck
+```
+
+Start Phase 4 only after owner approval.
