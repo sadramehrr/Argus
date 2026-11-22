@@ -1,0 +1,51 @@
+x-backend: &backend
+  image: markethub-backend:local
+  build: .
+  environment:
+    DATABASE_URL: sqlite:///data/market_hub.db
+    APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Berlin}
+    WATCHLIST_PATH: config/watchlist.yaml
+    SOURCES_PATH: config/sources.yaml
+    UNLOCKS_PATH: data/curated_unlocks.csv
+    CURATED_EVENTS_PATH: data/curated_events.yaml
+    ALPHA_VANTAGE_API_KEY: ${ALPHA_VANTAGE_API_KEY:-}
+    ALPHA_VANTAGE_DAILY_BUDGET: ${ALPHA_VANTAGE_DAILY_BUDGET:-25}
+    FEED_USER_AGENT: ${FEED_USER_AGENT:-MarketIntelligenceHub/0.4}
+  volumes:
+    - ./data:/app/data
+    - ./config:/app/config:ro
+
+services:
+  migrate:
+    <<: *backend
+    command: ["python", "-m", "alembic", "upgrade", "head"]
+
+  dashboard:
+    build: ./frontend
+    environment:
+      MARKETHUB_INTERNAL_API: "1"
+    ports:
+      - "127.0.0.1:3000:3000"
+
+  api:
+    <<: *backend
+    network_mode: service:dashboard
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      dashboard:
+        condition: service_started
+    command:
+      ["python", "-m", "uvicorn", "backend.app.main:app", "--host", "127.0.0.1", "--port", "8000", "--no-proxy-headers"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready', timeout=3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  worker:
+    <<: *backend
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    command: ["python", "-m", "backend.app.collectors"]

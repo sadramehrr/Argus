@@ -1,0 +1,10 @@
+**
+!pyproject.toml
+!alembic.ini
+!alembic/
+!alembic/**
+!backend/
+!backend/**
+**/__pycache__
+**/*.pyc
+backend/tests
