@@ -61,12 +61,10 @@ npm --prefix frontend run typecheck
 
 GitHub Actions runs the backend, frontend and Compose startup checks. Provider tests use fixtures; Compose startup verification runs without starting the scheduled collector.
 
-Overview shows stock indices, crypto market cap and commodities independently of the watchlist. TradingView charts and per-symbol daily moves render inside the dashboard. Argus saves the selected light or dark theme locally. The Heatmap tab uses TradingView for crypto, S&P 500 stocks and the Hong Kong-listed Hang Seng China Enterprises constituents. The Taiwan view uses the latest Taiwan Stock Exchange session and ranks tiles by trading value. [TradingView heatmaps](https://www.tradingview.com/widget-docs/widgets/heatmaps/heatmap/) · [Taiwan Stock Exchange OpenAPI](https://openapi.twse.com.tw/)
+Overview shows stock indices, crypto market cap and commodities independently of the watchlist. TradingView charts and per-symbol daily moves render inside the dashboard. Argus saves the selected light or dark theme locally. The Heatmap tab shows 24-hour moves for cryptocurrencies using CoinMarketCap data and daily performance for U.S. S&P 500 stocks using TradingView.
 
 Search Watchlist by symbol or company. U.S. stock lookup uses the Nasdaq symbol directories. An optional `COINGECKO_DEMO_API_KEY` expands crypto lookup. TradingView watchlist transfer uses their TXT format. Account login and automatic synchronization are unavailable through the embedded widget. [Nasdaq symbol directory](https://www.nasdaqtrader.com/trader.aspx?id=symboldirdefs) · [TradingView watchlist transfer](https://www.tradingview.com/support/solutions/43000487233-how-to-import-or-export-a-watchlist/)
 
 Keep local data and credentials out of Git. Follow each provider's attribution and licensing terms. TradingView charts and calendars retain the embedded attribution. Argus displays source-linked information for private research. [TradingView widgets](https://www.tradingview.com/widget-docs/widgets/) · [Polymarket terms](https://polymarket.com/tos)
-
-The Telegram and Claude integration is deferred until separately requested.
 
 AI assistance was used to implement and verify this project. Source coverage and assumptions are documented in [PLAN.md](PLAN.md).
