@@ -47,7 +47,7 @@ jobs:
         run: docker compose up --build -d dashboard api
       - name: Verify readiness through the local dashboard
         run: |
-          curl --fail --silent --show-error --retry 25 --retry-delay 2 --retry-all-errors http://127.0.0.1:3000/ | grep -q MarketHub
+          curl --fail --silent --show-error --retry 25 --retry-delay 2 --retry-all-errors http://127.0.0.1:3000/ | grep -F '<title>Argus</title>' >/dev/null
           curl --fail --silent --show-error --retry 25 --retry-delay 2 --retry-all-errors http://127.0.0.1:3000/api/v1/overview | python -c 'import json,sys; assert "sources" in json.load(sys.stdin)'
           docker compose exec -T api python -c 'import json,urllib.request; assert json.load(urllib.request.urlopen("http://127.0.0.1:8000/health/ready", timeout=5))["database"] == "ready"'
           docker compose run --rm --no-deps worker python -m backend.app.collectors --seed

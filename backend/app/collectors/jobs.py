@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import InvalidOperation
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from backend.app.adapters.earnings import SOURCE_URL, AlphaVantage, Earnings
@@ -46,6 +46,35 @@ def eps_outcome(row: Earnings) -> str | None:
     return "beat" if row.eps_actual > row.eps_estimate else "miss"
 
 
+def reserve_alpha_request(sessions, daily_budget):
+    now = now_utc()
+    day = now.date()
+    tomorrow = datetime.combine(
+        day + timedelta(days=1), datetime.min.time(), tzinfo=UTC
+    )
+    with sessions.begin() as session:
+        if session.get_bind().dialect.name == "sqlite":
+            session.execute(text("BEGIN IMMEDIATE"))
+        cooldown = session.scalar(
+            select(CollectorRun.rate_limit_until_utc)
+            .where(
+                CollectorRun.collector_name.in_(("earnings_calendar", "earnings_eps")),
+                CollectorRun.rate_limit_until_utc > now,
+            )
+            .order_by(CollectorRun.rate_limit_until_utc.desc())
+            .limit(1)
+        )
+        if cooldown is not None:
+            raise SourceError("rate_limited", cooldown)
+        budget = session.get(ProviderBudget, (ALPHA, day))
+        if budget is None:
+            budget = ProviderBudget(provider=ALPHA, day_utc=day, requests=0)
+            session.add(budget)
+        if budget.requests >= daily_budget:
+            raise SourceError("local_alpha_vantage_budget", tomorrow)
+        budget.requests += 1
+
+
 class Jobs:
     def __init__(
         self,
@@ -66,32 +95,7 @@ class Jobs:
         )
 
     def reserve_alpha(self):
-        now = now_utc()
-        day = now.date()
-        tomorrow = datetime.combine(
-            day + timedelta(days=1), datetime.min.time(), tzinfo=UTC
-        )
-        with self.sessions.begin() as session:
-            cooldown = session.scalar(
-                select(CollectorRun.rate_limit_until_utc)
-                .where(
-                    CollectorRun.collector_name.in_(
-                        ("earnings_calendar", "earnings_eps")
-                    ),
-                    CollectorRun.rate_limit_until_utc > now,
-                )
-                .order_by(CollectorRun.rate_limit_until_utc.desc())
-                .limit(1)
-            )
-            if cooldown is not None:
-                raise SourceError("rate_limited", cooldown)
-            budget = session.get(ProviderBudget, (ALPHA, day))
-            if budget is None:
-                budget = ProviderBudget(provider=ALPHA, day_utc=day, requests=0)
-                session.add(budget)
-            if budget.requests >= self.settings.alpha_vantage_daily_budget:
-                raise SourceError("local_alpha_vantage_budget", tomorrow)
-            budget.requests += 1
+        reserve_alpha_request(self.sessions, self.settings.alpha_vantage_daily_budget)
 
     def tracked(self, asset_type: str) -> dict[str, int]:
         with self.sessions() as session:

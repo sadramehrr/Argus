@@ -29,8 +29,12 @@ export const useTheme = () => useContext(Context);
 
 export function ThemeToggle() {
   const { theme, setTheme } = useTheme();
-  return <div className="segmented theme-switch" role="group" aria-label="Color theme">
-    <button type="button" aria-pressed={theme === "light"} onClick={() => setTheme("light")}>Light</button>
-    <button type="button" aria-pressed={theme === "dark"} onClick={() => setTheme("dark")}>Dark</button>
-  </div>;
+  const dark = theme === "dark";
+  return <button className="theme-switch" type="button" role="switch"
+    aria-label="Dark mode" aria-checked={dark} title={dark ? "Switch to light mode" : "Switch to dark mode"}
+    onClick={() => setTheme(dark ? "light" : "dark")}>
+    <span className="theme-thumb" aria-hidden="true" />
+    <span className="theme-sun" aria-hidden="true">☀︎</span>
+    <span className="theme-moon" aria-hidden="true">☾</span>
+  </button>;
 }

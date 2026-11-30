@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, errorText } from "./api";
 
+export const MARKET_REFRESH_MS = 60_000;
+
 export function useResource<T>(path: string | null, poll?: number) {
   const [generation, setGeneration] = useState(0);
   const [value, setValue] = useState<{ path: string; data?: T; error?: string }>();

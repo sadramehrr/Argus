@@ -1,7 +1,10 @@
 import csv
+from concurrent.futures import ThreadPoolExecutor
 from io import StringIO
 from threading import Lock
 from time import monotonic
+
+import httpx
 
 from backend.app.adapters.http import SourceError, get
 
@@ -38,6 +41,16 @@ POPULAR_COINS = {
     "sui": ("SUI", "Sui", "COINBASE:SUIUSD"),
     "polkadot": ("DOT", "Polkadot", "COINBASE:DOTUSD"),
 }
+COINS_BY_SYMBOL = {
+    symbol: (coin_id, name) for coin_id, (symbol, name, _) in POPULAR_COINS.items()
+}
+SPOT_CATALOGS = {
+    "BINANCE": "https://data-api.binance.vision/api/v3/exchangeInfo?showPermissionSets=false",
+    "COINBASE": "https://api.exchange.coinbase.com/products",
+    "KRAKEN": "https://api.kraken.com/0/public/AssetPairs",
+    "BITSTAMP": "https://www.bitstamp.net/api/v2/markets/",
+}
+PREFERRED_QUOTES = {"USD": 0, "USDT": 0, "USDC": 1, "EUR": 2}
 
 
 def stock(exchange, symbol, name):
@@ -70,6 +83,10 @@ class AssetDirectory:
         self.refresh_after = 0.0
         self.complete = False
         self.lock = Lock()
+        self.pair_listings = {}
+        self.pair_refresh_after = 0.0
+        self.pair_coverage = []
+        self.pair_lock = Lock()
 
     def stocks(self, client):
         with self.lock:
@@ -112,6 +129,95 @@ class AssetDirectory:
             self.refresh_after = monotonic() + (86_400 if complete else 300)
             return self.listings, complete
 
+    def pairs(self, client):
+        with self.pair_lock:
+            if monotonic() >= self.pair_refresh_after:
+                with ThreadPoolExecutor(max_workers=len(SPOT_CATALOGS)) as pool:
+                    results = list(
+                        pool.map(
+                            lambda exchange: spot_listings(client, exchange),
+                            SPOT_CATALOGS,
+                        )
+                    )
+                self.pair_coverage = []
+                for exchange, listings in zip(SPOT_CATALOGS, results, strict=True):
+                    if listings:
+                        self.pair_listings[exchange] = listings
+                        self.pair_coverage.append(exchange)
+                delay = 1800 if len(self.pair_coverage) == len(SPOT_CATALOGS) else 300
+                self.pair_refresh_after = monotonic() + delay
+            return [
+                pair for rows in self.pair_listings.values() for pair in rows
+            ], self.pair_coverage
+
+
+def active_pairs(exchange, payload):
+    if exchange == "BINANCE":
+        return [
+            (row["baseAsset"], row["quoteAsset"])
+            for row in payload["symbols"]
+            if row["status"] == "TRADING" and row.get("isSpotTradingAllowed")
+        ]
+    if exchange == "COINBASE":
+        return [
+            (row["base_currency"], row["quote_currency"])
+            for row in payload
+            if row["status"] == "online" and not row["trading_disabled"]
+        ]
+    if exchange == "KRAKEN":
+        return [
+            tuple(row["wsname"].split("/"))
+            for row in payload["result"].values()
+            if row.get("status") == "online" and row.get("wsname", "").count("/") == 1
+        ]
+    return [
+        (row["base_currency"], row["counter_currency"])
+        for row in payload
+        if row["trading"] == "Enabled" and row["market_type"] == "SPOT"
+    ]
+
+
+def spot_listings(client, exchange):
+    try:
+        response = client.get(SPOT_CATALOGS[exchange])
+        response.raise_for_status()
+        pairs = active_pairs(exchange, response.json())
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
+        return []
+    rows = {}
+    for base, quote_currency in pairs:
+        base = "BTC" if base == "XBT" else base.upper()
+        quote_currency = "BTC" if quote_currency == "XBT" else quote_currency.upper()
+        if base in {
+            "USD",
+            "USDT",
+            "USDC",
+            "EUR",
+            "GBP",
+            "AUD",
+            "CAD",
+            "CHF",
+            "JPY",
+        } or not (
+            base.isascii()
+            and quote_currency.isascii()
+            and base.isalnum()
+            and quote_currency.isalnum()
+        ):
+            continue
+        qualified = f"{exchange}:{base}{quote_currency}"
+        coin_id, name = COINS_BY_SYMBOL.get(base, (qualified, base))
+        rows[qualified] = {
+            "asset_type": "crypto",
+            "symbol": base,
+            "canonical_id": coin_id,
+            "name": name,
+            "exchange": exchange,
+            "tradingview_symbol": qualified,
+            "pair": f"{base}/{quote_currency}",
+        }
+    return list(rows.values())
+
 
 def crypto(client, query, key):
     fallback = [
@@ -139,18 +245,36 @@ def asset_results(entries, query, limit):
         symbol, name, identity = (
             item[key].casefold() for key in ("symbol", "name", "canonical_id")
         )
-        if query in symbol or query in name or query in identity:
+        qualified = (item.get("tradingview_symbol") or "").casefold()
+        pair = item.get("pair", "")
+        ticker = qualified.partition(":")[2]
+        if any(
+            query in value
+            for value in (symbol, name, identity, qualified, pair.casefold())
+        ):
             rank = (
                 0
-                if query in {symbol, identity}
+                if query in {qualified, ticker, pair.casefold()}
                 else 1
-                if symbol.startswith(query)
+                if query in {symbol, identity}
                 else 2
-                if name.startswith(query)
+                if any(
+                    value.startswith(query)
+                    for value in (symbol, name, ticker, qualified)
+                )
                 else 3
             )
-            matches.append((rank, len(symbol), symbol, item["canonical_id"], item))
-    return [item for *_, item in sorted(matches, key=lambda match: match[:4])[:limit]]
+            priority = PREFERRED_QUOTES.get(pair.partition("/")[2], 3) if pair else 0
+            matches.append(
+                (rank, priority, len(symbol), symbol, qualified or identity, item)
+            )
+    ordered = sorted(matches, key=lambda match: match[:-1])
+    unique = {}
+    for *_, identity, item in ordered:
+        unique.setdefault(
+            identity, {key: value for key, value in item.items() if key != "pair"}
+        )
+    return list(unique.values())[:limit]
 
 
 def known_coin_id(canonical_id, symbol, name):

@@ -83,6 +83,13 @@ class SeedState(Base):
     imported_at_utc: Mapped[datetime] = mapped_column(default=now_utc)
 
 
+class ChartLayout(Base):
+    __tablename__ = "chart_layouts"
+
+    symbol: Mapped[str] = mapped_column(String(100), primary_key=True)
+    layout: Mapped[dict] = mapped_column(JSON)
+
+
 class EarningsEvent(Provenance, Base):
     __tablename__ = "earnings_events"
     __table_args__ = (

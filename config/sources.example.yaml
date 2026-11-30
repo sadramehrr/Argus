@@ -9,7 +9,7 @@ polymarket_sample_seconds: 60
 polymarket_retention_days: 90
 feed_minutes: 45
 alert_window_hours: 24
-# Omit feeds to use Fed, SEC, NVIDIA, Ethereum Foundation and Bitcoin Optech.
+# Omit feeds to use Fed, SEC, NVIDIA, Ethereum Foundation, Bitcoin Optech and Decrypt.
 # Set feeds: [] to disable RSS or list your own sources.
 sec_filings: true
 snapshot_spaces: {}

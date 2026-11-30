@@ -1,3 +1,4 @@
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
@@ -16,6 +17,24 @@ class Headline:
     record_id: str
     excerpt: str | None
     published_at: datetime | None
+    categories: tuple[str, ...] = ()
+
+
+CRYPTO_TOPIC = re.compile(
+    r"\b(?:crypto(?:currenc(?:y|ies))?|blockchains?|bitcoin|ethereum|solana|"
+    r"dogecoin|xrp|binance|coinbase|polymarket|defi|nfts?|web3|stablecoins?|"
+    r"on[- ]chain|tokeniz(?:ed|ation)|mainnets?|testnets?|smart contracts?)\b",
+    re.IGNORECASE,
+)
+
+
+def decrypt_crypto(record: Headline) -> bool:
+    return bool(
+        {"coins", "defi", "nfts"}.intersection(
+            label.casefold() for label in record.categories
+        )
+        or CRYPTO_TOPIC.search(f"{record.headline} {record.excerpt or ''}")
+    )
 
 
 def plain_text(value: str, limit: int) -> str:
@@ -71,6 +90,10 @@ def parse_feed(content: bytes, feed_url: str) -> list[Headline]:
             summary = node.findtext(f"{namespace}summary", "")
             published = node.findtext(f"{namespace}published", "")
             identifier = node.findtext(f"{namespace}id", "")
+            categories = tuple(
+                element.get("term", "")
+                for element in node.findall(f"{namespace}category")
+            )
             link = next(
                 (
                     element.get("href", "")
@@ -85,6 +108,11 @@ def parse_feed(content: bytes, feed_url: str) -> list[Headline]:
             published = node.findtext("pubDate", "")
             identifier = node.findtext("guid", "")
             link = node.findtext("link", "")
+            categories = tuple(
+                element.text.strip()
+                for element in node.findall("category")
+                if element.text
+            )
         title = plain_text(title, 300)
         url = web_url(urljoin(feed_url, link.strip())) if link.strip() else None
         if not title or not url:
@@ -98,6 +126,7 @@ def parse_feed(content: bytes, feed_url: str) -> list[Headline]:
                 identifier.strip()[:255] or key,
                 plain_text(summary, 220) or None,
                 parse_timestamp(published),
+                categories,
             )
         )
     return records

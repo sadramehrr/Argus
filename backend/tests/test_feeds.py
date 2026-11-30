@@ -11,7 +11,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import sessionmaker
 
 from alembic import command
+from backend.app.adapters.crypto_networks import CachedFeed
 from backend.app.adapters.curated_events import CuratedEvents
+from backend.app.adapters.etfs import EtfFeed
 from backend.app.adapters.feeds import parse_feed
 from backend.app.adapters.taiwan import heatmap_records
 from backend.app.collectors.feeds import FeedJobs
@@ -79,6 +81,29 @@ def test_feed_parsing_balanced_dates_and_xml_guard():
         )
 
 
+def test_etf_asset_breakdown_preserves_reported_zero_and_omits_missing_flows():
+    feeds = EtfFeed()
+    data = {"btc": 125, "eth": -25, "sol": 0, "hype": None}
+
+    def fixture(value):
+        return CachedFeed(
+            lambda _: {"points": [{"date": "2026-11-27", "total": value}]}, 60
+        )
+
+    feeds.flow_history = {asset: fixture(value) for asset, value in data.items()}
+    assert feeds.flow_by_asset(None) == {
+        "points": [
+            {
+                "date": "2026-11-27",
+                "total": 100,
+                "funds": {"btc": 125, "eth": -25, "sol": 0},
+            }
+        ],
+        "tickers": ["btc", "eth", "sol"],
+        "stale": False,
+    }
+
+
 def test_feeds_dedupe_match_and_reuse_validators(feeds_db):
     settings, sessions = feeds_db
     sources = Sources(
@@ -122,6 +147,39 @@ def test_feeds_dedupe_match_and_reuse_validators(feeds_db):
         assert api.get("/api/v1/news").json()["items"][0]["headline"] == item.headline
         assert (
             api.get("/api/v1/news", params={"category": "crypto"}).json()["items"] == []
+        )
+
+
+def test_decrypt_collects_crypto_headlines_without_needing_an_asset_match(feeds_db):
+    settings, sessions = feeds_db
+    feed = next(feed for feed in Sources().feeds if feed.id == "decrypt")
+    rss = b"""<rss version="2.0"><channel>
+      <item><title>Bank moves to stablecoins</title><category>Business</category>
+        <link>https://decrypt.co/1/bank-update</link></item>
+      <item><title>A treasury reserve update</title><category>Coins</category>
+        <link>https://decrypt.co/2/reserve-update</link></item>
+      <item><title>New laptop arrives</title><category>Technology</category>
+        <link>https://decrypt.co/3/new-laptop</link></item>
+    </channel></rss>"""
+
+    def respond(request):
+        assert str(request.url) == "https://decrypt.co/feed"
+        return httpx.Response(200, content=rss)
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        worker = FeedJobs(sessions, client, settings, Sources(feeds=[feed]))
+        assert worker.news() == (3, 2, None)
+    with sessions() as session:
+        rows = list(session.scalars(select(NewsItem).order_by(NewsItem.id)))
+        assert [row.headline for row in rows] == [
+            "Bank moves to stablecoins",
+            "A treasury reserve update",
+        ]
+        assert all(row.general_market and row.category == "crypto" for row in rows)
+        assert all(
+            row.source_name == "decrypt"
+            and row.source_url.startswith("https://decrypt.co/")
+            for row in rows
         )
 
 

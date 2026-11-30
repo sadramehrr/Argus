@@ -7,10 +7,10 @@ from zoneinfo import ZoneInfo
 import httpx
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, select, text
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 from backend.app.adapters.assets import (
@@ -20,12 +20,31 @@ from backend.app.adapters.assets import (
     crypto,
     tradingview_entries,
 )
+from backend.app.adapters.chart_history import ChartHistory, watch_quote
+from backend.app.adapters.coinmarketcap import CryptoHeatmap, CryptoRankings
+from backend.app.adapters.crypto_networks import (
+    CachedFeed,
+    current_network_metrics,
+    network_metrics,
+    network_releases,
+)
+from backend.app.adapters.etfs import EtfFeed
 from backend.app.adapters.http import SourceError
-from backend.app.adapters.polymarket import search_markets
+from backend.app.adapters.polymarket import (
+    discover_markets,
+    finance_events,
+    market_preview,
+    price_history,
+    search_markets,
+)
 from backend.app.adapters.taiwan import TaiwanHeatmap
+from backend.app.adapters.upcoming import UpcomingCalendar
+from backend.app.chart_layouts import SavedChartLayout
 from backend.app.collector_status import intervals, status_for
+from backend.app.collectors.jobs import reserve_alpha_request
 from backend.app.config import MarketId, Settings, WatchItem, load_sources
 from backend.app.db import (
+    ChartLayout,
     EarningsEvent,
     EarningsResult,
     MacroEvent,
@@ -133,14 +152,21 @@ def create_app(settings: Settings | None = None):
         app.state.asset_directory = AssetDirectory()
         app.state.coingecko_key = settings.coingecko_demo_api_key
         app.state.taiwan_heatmap = TaiwanHeatmap()
+        app.state.chart_history = ChartHistory()
+        app.state.settings = settings
+        app.state.crypto_heatmap = CryptoHeatmap()
+        app.state.crypto_rankings = CryptoRankings()
+        app.state.upcoming_calendar = UpcomingCalendar()
+        app.state.etfs = EtfFeed()
+        app.state.crypto_metrics = CachedFeed(network_metrics, 300)
+        app.state.current_crypto_metrics = CachedFeed(current_network_metrics, 45)
+        app.state.crypto_releases = CachedFeed(network_releases, 3600)
         try:
             yield
         finally:
             app.state.engine.dispose()
 
-    app = FastAPI(
-        title="Personal Market Intelligence Hub", version="0.2.0", lifespan=lifespan
-    )
+    app = FastAPI(title="Argus", version="0.2.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=sorted(origins),
@@ -260,7 +286,7 @@ def unlocks(session: DB, page: Paging, dates: DateParams, token: str | None = No
     return page.read(session, stmt.order_by(TokenUnlock.unlock_date, TokenUnlock.id))
 
 
-CalendarType = Literal["earnings", "macro", "unlocks", "protocol", "news"]
+CalendarType = Literal["earnings", "macro", "unlocks", "protocol", "news", "ipo"]
 
 
 @api.get("/calendar")
@@ -271,6 +297,7 @@ def calendar_view(
     dates: DateParams,
     types: Annotated[list[CalendarType] | None, Query()] = None,
     watchlist_only: bool = False,
+    important: bool = False,
     watchlist_item_id: Annotated[int | None, Query(ge=1)] = None,
 ):
     zone = request.app.state.zone
@@ -284,6 +311,77 @@ def calendar_view(
         )
     if (end - start).days > 366:
         raise HTTPException(422, "Calendar range cannot exceed 366 days")
+    if important or "ipo" in (types or ()):
+        selected = set(types or ("earnings", "macro", "ipo", "unlocks", "protocol")) - {
+            "news"
+        }
+        restrict_earnings = watchlist_only or watchlist_item_id is not None
+        if watchlist_item_id is not None:
+            selected -= {"macro", "ipo"}
+        rows = calendar(
+            session,
+            start,
+            end,
+            zone,
+            selected,
+            watchlist_only,
+            500,
+            0,
+            watchlist_item_id=watchlist_item_id,
+        )
+        with httpx.Client(timeout=4.5) as client:
+            published, delayed = request.app.state.upcoming_calendar.read(
+                client,
+                start,
+                end,
+                today,
+                selected,
+                restrict_earnings,
+                zone,
+            )
+        decisions = {
+            row["date"] for row in published if row.get("event_code") == "FOMC_DECISION"
+        }
+        original_earnings = {
+            (row["ticker"], row["date"]): row
+            for row in rows
+            if row["type"] == "earnings"
+        }
+        rows = [
+            row
+            for row in rows
+            if row["status"] != "cancelled"
+            and (row["type"] != "earnings" or restrict_earnings)
+            and not (
+                row.get("event_code") == "FOMC"
+                and (row.get("end_date") or row["date"]) in decisions
+            )
+        ]
+        for row in published:
+            match = original_earnings.get((row.get("ticker"), row["date"]))
+            rows.append(
+                {
+                    **row,
+                    "source_url": match["source_url"],
+                    "source_name": match["source_name"],
+                }
+                if match
+                else row
+            )
+        rows.sort(
+            key=lambda row: (
+                row["date"],
+                row["at_utc"] is None,
+                row["at_utc"],
+                row["type"],
+                row["id"],
+            )
+        )
+        return page.envelope(
+            rows[page.offset : page.offset + page.limit + 1],
+            timezone=str(zone),
+            delayed=delayed,
+        )
     selected_types = types or (
         ["earnings", "unlocks", "protocol", "news"]
         if watchlist_only
@@ -356,6 +454,152 @@ def overview(request: Request, session: DB):
     }
 
 
+ChartSymbol = Annotated[
+    str, Query(pattern=r"^[A-Z0-9_]+:[A-Z0-9][A-Z0-9._!/-]*$", max_length=100)
+]
+
+
+@api.get("/charts/history")
+def chart_history(request: Request, symbol: ChartSymbol):
+    settings = request.app.state.settings
+    sessions = sessionmaker(request.app.state.engine)
+
+    def reserve():
+        reserve_alpha_request(sessions, settings.alpha_vantage_daily_budget)
+
+    try:
+        with httpx.Client(timeout=5) as client:
+            return request.app.state.chart_history.read(
+                client,
+                symbol,
+                settings.alpha_vantage_api_key.get_secret_value(),
+                reserve,
+            )
+    except (
+        httpx.HTTPError,
+        SourceError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ):
+        raise HTTPException(
+            503, "Daily chart data is temporarily unavailable"
+        ) from None
+
+
+@api.get("/charts/quote")
+def chart_quote(request: Request, symbol: ChartSymbol):
+    try:
+        with httpx.Client(timeout=4) as client:
+            return watch_quote(client, request.app.state.chart_history, symbol)
+    except (
+        httpx.HTTPError,
+        SourceError,
+        KeyError,
+        TypeError,
+        ValueError,
+        OverflowError,
+    ):
+        raise HTTPException(503, "Daily quote is temporarily unavailable") from None
+
+
+@api.get("/charts/layout")
+def chart_layout(symbol: ChartSymbol, session: DB):
+    layout = session.get(ChartLayout, symbol)
+    return layout.layout if layout else None
+
+
+@api.patch("/charts/layout", dependencies=[Depends(local_write)])
+def save_chart_layout(symbol: ChartSymbol, layout: SavedChartLayout, session: DB):
+    lock_mutation(session)
+    row = session.get(ChartLayout, symbol)
+    body = layout.model_dump(mode="json")
+    if row is None:
+        session.add(ChartLayout(symbol=symbol, layout=body))
+    else:
+        row.layout = body
+    session.commit()
+    return body
+
+
+@api.get("/crypto/rankings")
+def crypto_rankings(
+    request: Request, page: Annotated[int, Query(ge=1, le=100_000)] = 1
+):
+    try:
+        with httpx.Client(timeout=4) as client:
+            return request.app.state.crypto_rankings.read(client, page)
+    except SourceError:
+        raise HTTPException(503, "CoinMarketCap rankings are unavailable") from None
+
+
+@api.get("/crypto/networks")
+def crypto_networks(request: Request):
+    try:
+        with httpx.Client(timeout=4) as client:
+            return request.app.state.crypto_metrics.read(client)
+    except SourceError:
+        raise HTTPException(503, "DefiLlama TVL data is unavailable") from None
+
+
+@api.get("/crypto/networks/current")
+def current_crypto_networks(request: Request):
+    try:
+        with httpx.Client(timeout=4) as client:
+            return request.app.state.current_crypto_metrics.read(client)
+    except SourceError:
+        raise HTTPException(503, "Current DefiLlama TVL is unavailable") from None
+
+
+@api.get("/crypto/releases")
+def crypto_releases(request: Request):
+    try:
+        with httpx.Client(timeout=4, follow_redirects=True) as client:
+            return request.app.state.crypto_releases.read(client)
+    except SourceError:
+        raise HTTPException(503, "Network release feeds are unavailable") from None
+
+
+@api.get("/etf")
+def etf(
+    request: Request,
+    category: Literal["all", "btc", "eth", "sol", "xrp", "hype"] = "all",
+    period: Literal["30d", "1y", "all"] = "30d",
+    include_funds: bool = True,
+):
+    try:
+        with httpx.Client(timeout=4) as client:
+            return request.app.state.etfs.read(client, category, period, include_funds)
+    except SourceError:
+        raise HTTPException(503, "CoinMarketCap ETF data is unavailable") from None
+
+
+@api.get("/etf/flow-history")
+def etf_flow_history(
+    request: Request,
+    category: Literal["all", "btc", "eth", "sol", "xrp", "hype"] = "all",
+    by_asset: bool = False,
+):
+    try:
+        with httpx.Client(timeout=4) as client:
+            etfs = request.app.state.etfs
+            if by_asset and category == "all":
+                return etfs.flow_by_asset(client)
+            return etfs.flow_history[category].read(client)
+    except SourceError:
+        raise HTTPException(503, "ETF flow history is unavailable") from None
+
+
+@api.get("/heatmap/crypto")
+def crypto_heatmap(request: Request):
+    try:
+        with httpx.Client(timeout=4) as client:
+            return request.app.state.crypto_heatmap.read(client)
+    except SourceError:
+        raise HTTPException(503, "The CoinMarketCap feed is unavailable") from None
+
+
 @api.get("/heatmap/taiwan")
 def taiwan_heatmap(request: Request):
     try:
@@ -386,12 +630,15 @@ def search_assets(
                 "exchange_directory" if complete else "partial_directory"
             )
         if kind != "stock":
+            pairs, exchanges = request.app.state.asset_directory.pairs(client)
+            rows.extend(pairs)
             coins, complete = crypto(
                 client, query, request.app.state.coingecko_key.get_secret_value()
             )
             rows.extend(coins)
             coverage["crypto"] = "coingecko" if complete else "popular_assets"
-    return {"items": asset_results(rows, query, 12), "coverage": coverage}
+            coverage["exchanges"] = exchanges
+    return {"items": asset_results(rows, query, 30), "coverage": coverage}
 
 
 @api.get("/watchlist")
@@ -430,6 +677,9 @@ def save_asset(item: WatchItem, session: Session):
         )
         session.add(row)
     if row.tradingview_symbol is None and item.tradingview_symbol is not None:
+        row.tradingview_symbol = item.tradingview_symbol
+    if item.asset_type == "crypto" and item.exchange and item.tradingview_symbol:
+        row.exchange = item.exchange
         row.tradingview_symbol = item.tradingview_symbol
     row.active = True
     return row
@@ -556,6 +806,15 @@ def remove_market(gamma_market_id: MarketId, session: DB):
     session.commit()
 
 
+@api.get("/polymarket/discover")
+def discover_polymarket():
+    try:
+        with httpx.Client(timeout=4) as client:
+            return discover_markets(client)
+    except (SourceError, KeyError, ValueError, TypeError):
+        raise HTTPException(503, "Polymarket discovery is unavailable") from None
+
+
 @api.get("/polymarket/search")
 def search_polymarket(
     q: Annotated[str, Query(min_length=3, max_length=100)],
@@ -581,6 +840,45 @@ def search_polymarket(
     except (ValueError, AttributeError, TypeError):
         raise HTTPException(
             502, "Polymarket returned an invalid search response"
+        ) from None
+
+
+@api.get("/polymarket/events")
+def polymarket_events(category: Literal["rates", "earnings", "inflation"] = "rates"):
+    try:
+        with httpx.Client(timeout=5) as client:
+            return finance_events(client, category)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(
+            503, "Polymarket events are temporarily unavailable"
+        ) from None
+
+
+@api.get("/polymarket/preview/{market_id}")
+def preview_polymarket(market_id: MarketId):
+    try:
+        with httpx.Client(timeout=5) as client:
+            return market_preview(client, market_id)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(
+            503, "Polymarket preview is temporarily unavailable"
+        ) from None
+
+
+ClobAsset = Annotated[str, StringConstraints(pattern=r"^[0-9]{1,78}$")]
+
+
+@api.get("/polymarket/chart")
+def polymarket_prices(
+    assets: Annotated[list[ClobAsset], Query(min_length=1, max_length=15)],
+    interval: Literal["1h", "1d", "1w", "1m", "all"] = "1w",
+):
+    try:
+        with httpx.Client(timeout=6) as client:
+            return price_history(client, list(dict.fromkeys(assets)), interval)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(
+            503, "Polymarket price history is temporarily unavailable"
         ) from None
 
 

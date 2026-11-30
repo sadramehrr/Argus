@@ -1,4 +1,4 @@
-# PLAN.md — Personal Market Intelligence Hub
+# PLAN.md — Argus
 
 **Status:** Phases 1–4 implemented. Telegram and Claude integration is deferred until separately requested.
 

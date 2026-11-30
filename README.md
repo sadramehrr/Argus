@@ -1,6 +1,8 @@
-# MarketHub
+# Argus
 
-MarketHub is a private, single-user dashboard for market calendars, asset watchlists, Polymarket prices, and source-linked news and alerts. It uses FastAPI, Next.js, SQLite and one collector process.
+Argus is a private, single-user dashboard for market calendars, asset watchlists, Polymarket prices, and source-linked news and alerts. It uses FastAPI, Next.js, SQLite and one collector process.
+
+[Watch the Argus demo on X](https://x.com/0Xsadra/status/2127398965754929489) for a quick tour of the web dashboard, including the Crypto tab, ETF flows, the economic calendar, Polymarket, and heatmaps.
 
 ## Run locally with Docker
 
@@ -10,7 +12,7 @@ Install Docker with Compose v2. From the repository root run:
 docker compose up --build -d
 ```
 
-Open [MarketHub](http://127.0.0.1:3000). Compose runs database migrations before the API and worker start. The dashboard is the only published port, bound to loopback. It forwards local API calls over the dashboard container's own loopback to FastAPI. The database and import files live under `data/`.
+Open [Argus](http://127.0.0.1:3000). Compose runs database migrations before the API and worker start. The dashboard is the only published port, bound to loopback. It forwards local API calls over the dashboard container's own loopback to FastAPI. The database and import files live under `data/`.
 
 ```powershell
 docker compose ps
@@ -27,7 +29,7 @@ For an existing installation, stop any manually started worker before switching 
 - **Macro** — The BLS and Fed calendars use public release schedules. Release values and consensus are shown only when available from a supported source. [BLS schedule](https://www.bls.gov/schedule/news_release/) · [FOMC calendar](https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm)
 - **Token unlocks** — Copy `config/curated_unlocks.example.csv` to `data/curated_unlocks.csv` and add source-linked records. Keep a record ID unchanged when correcting its date.
 - **Polymarket** — Find a market in the dashboard and add it by Gamma ID. The worker collects midpoints for up to 20 open selections every 60 seconds by default. Removing a selection keeps its snapshots under normal 90-day retention. Changes display in percentage points when sufficient comparable history exists. [Polymarket public market data](https://docs.polymarket.com/market-data/discover-markets.md)
-- **News** — Defaults include general SEC and Fed bulletins plus NVIDIA, Ethereum Foundation and Bitcoin Optech when their assets are watched. To change feeds, copy `config/sources.example.yaml` to `config/sources.yaml` and supply a `feeds` list. Headlines keep links, short excerpts and source timestamps. Adding a watchlist symbol triggers a refresh in the collector. Matched announcements and SEC filings with timestamps appear in Calendar. Crypto coverage follows the configured feeds and exact matches. For SEC feeds, `FEED_USER_AGENT` can identify the application and a contact you choose to share with configured feeds. [SEC RSS catalog](https://www.sec.gov/about/rss-feeds) · [SEC EDGAR data](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
+- **News** — Defaults include general SEC and Fed bulletins, crypto headlines from Decrypt, and feeds from NVIDIA, Ethereum Foundation and Bitcoin Optech when their assets are watched. To change feeds, copy `config/sources.example.yaml` to `config/sources.yaml` and supply a `feeds` list. Headlines keep links, short excerpts and source timestamps. Adding a watchlist symbol triggers a refresh in the collector. For SEC feeds, `FEED_USER_AGENT` can identify the application and a contact you choose to share with configured feeds. [Decrypt RSS](https://decrypt.co/feed) · [SEC RSS catalog](https://www.sec.gov/about/rss-feeds) · [SEC EDGAR data](https://www.sec.gov/search-filings/edgar-application-programming-interfaces)
 - **Upgrades and incidents** — Copy `config/curated_events.example.yaml` to `data/curated_events.yaml`. Each item requires a stable `id`, active-watchlist `asset_key`, `title`, and `source_url`. A security incident defaults to `reported`. A `confirmed`, `resolved` or `retracted` status requires a `primary_confirmation_url` from an authoritative source. For upgrades, add a status and offset-aware start or end times when published by the project.
 - **Governance** — Map approved Snapshot spaces to active watchlist keys in `snapshot_spaces`. The worker retrieves proposals with future deadlines or deadlines in the past 30 days, up to five pages per cycle. Snapshot documents 100 requests per minute without an API key. Coverage is limited to those configured spaces. [Snapshot Hub](https://docs.snapshot.box/tools/api) · [API limits](https://docs.snapshot.box/tools/api/api-keys)
 
@@ -59,11 +61,11 @@ npm --prefix frontend run typecheck
 
 GitHub Actions runs the backend, frontend and Compose startup checks. Provider tests use fixtures; Compose startup verification runs without starting the scheduled collector.
 
-Overview shows stock indices, crypto market cap and commodities independently of the watchlist. TradingView charts and per-symbol daily moves render inside the dashboard. MarketHub saves the selected light or dark theme locally. The Heatmap tab uses TradingView for crypto, S&P 500 stocks and the Hong Kong-listed Hang Seng China Enterprises constituents. The Taiwan view uses the latest Taiwan Stock Exchange session and ranks tiles by trading value. [TradingView heatmaps](https://www.tradingview.com/widget-docs/widgets/heatmaps/heatmap/) · [Taiwan Stock Exchange OpenAPI](https://openapi.twse.com.tw/)
+Overview shows stock indices, crypto market cap and commodities independently of the watchlist. TradingView charts and per-symbol daily moves render inside the dashboard. Argus saves the selected light or dark theme locally. The Heatmap tab uses TradingView for crypto, S&P 500 stocks and the Hong Kong-listed Hang Seng China Enterprises constituents. The Taiwan view uses the latest Taiwan Stock Exchange session and ranks tiles by trading value. [TradingView heatmaps](https://www.tradingview.com/widget-docs/widgets/heatmaps/heatmap/) · [Taiwan Stock Exchange OpenAPI](https://openapi.twse.com.tw/)
 
 Search Watchlist by symbol or company. U.S. stock lookup uses the Nasdaq symbol directories. An optional `COINGECKO_DEMO_API_KEY` expands crypto lookup. TradingView watchlist transfer uses their TXT format. Account login and automatic synchronization are unavailable through the embedded widget. [Nasdaq symbol directory](https://www.nasdaqtrader.com/trader.aspx?id=symboldirdefs) · [TradingView watchlist transfer](https://www.tradingview.com/support/solutions/43000487233-how-to-import-or-export-a-watchlist/)
 
-Keep local data and credentials out of Git. Follow each provider's attribution and licensing terms. TradingView charts and calendars retain the embedded attribution. MarketHub displays source-linked information for private research. [TradingView widgets](https://www.tradingview.com/widget-docs/widgets/) · [Polymarket terms](https://polymarket.com/tos)
+Keep local data and credentials out of Git. Follow each provider's attribution and licensing terms. TradingView charts and calendars retain the embedded attribution. Argus displays source-linked information for private research. [TradingView widgets](https://www.tradingview.com/widget-docs/widgets/) · [Polymarket terms](https://polymarket.com/tos)
 
 The Telegram and Claude integration is deferred until separately requested.
 

@@ -8,7 +8,7 @@ from sqlalchemy import func, select
 from backend.app.adapters.assets import known_coin_id
 from backend.app.adapters.curated_events import read_curated_events
 from backend.app.adapters.edgar import Edgar
-from backend.app.adapters.feeds import parse_feed
+from backend.app.adapters.feeds import decrypt_crypto, parse_feed
 from backend.app.adapters.http import SourceError, get
 from backend.app.adapters.snapshot import proposal_fields, proposal_pages
 from backend.app.collectors.jobs import DATA_ERRORS, upsert
@@ -120,6 +120,8 @@ class FeedJobs:
         count = 0
         with self.sessions.begin() as session:
             for record in records:
+                if feed.id == "decrypt" and not decrypt_crypto(record):
+                    continue
                 matches = matched_assets(record, assets, feed.asset_keys)
                 if matches or feed.general_market:
                     self.store_headline(

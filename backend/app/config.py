@@ -95,6 +95,12 @@ def default_feeds() -> list[FeedSource]:
                 "category": "crypto",
                 "asset_keys": ["crypto:bitcoin"],
             },
+            {
+                "id": "decrypt",
+                "url": "https://decrypt.co/feed",
+                "category": "crypto",
+                "general_market": True,
+            },
         )
     ]
 

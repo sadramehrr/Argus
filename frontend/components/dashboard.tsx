@@ -1,24 +1,28 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { dateLabel, dayInZone, timeLabel, type Asset, type CalendarEvent, type Overview, type Page } from "../lib/api";
+import { dateLabel, dayInZone, type Asset, type CalendarEvent, type Overview, type Page } from "../lib/api";
 import { useResource } from "../lib/use-resource";
-import { Badge, EventList, State } from "./shared";
+import { CalendarAgenda, EventList, State } from "./shared";
 import { Markets } from "./markets";
 import { NewsPanel, NoticeRows } from "./news";
 import { MarketBoard } from "./market-board";
 import { HeatmapPanel } from "./heatmap";
+import { CryptoPanel } from "./crypto";
+import { EtfPanel } from "./etf";
 import { ThemeToggle } from "./theme";
 import { WatchlistPanel } from "./watchlist";
 import Widget from "./widget";
 
 const tabs = {
   overview: "Overview",
+  crypto: "Crypto",
+  etf: "ETF",
   calendar: "Calendar",
   watchlist: "Watchlist",
   polymarket: "Polymarket",
   heatmap: "Heatmap",
-  news: "News & Alerts",
+  news: "News",
 } as const;
 
 type Tab = keyof typeof tabs;
@@ -30,6 +34,7 @@ function getTab(): Tab {
 
 export default function Dashboard() {
   const [tab, setTab] = useState<Tab>("overview");
+  const [headerHidden, setHeaderHidden] = useState(false);
   const overview = useResource<Overview>("/overview", 60_000);
   const zone = overview.data?.timezone ?? "Europe/Berlin";
 
@@ -40,22 +45,44 @@ export default function Dashboard() {
     return () => window.removeEventListener("hashchange", update);
   }, []);
 
+  useEffect(() => {
+    let previous = Math.max(0, window.scrollY);
+    let hidden = false;
+
+    function updateHeader() {
+      const current = Math.max(0, window.scrollY);
+      if (current <= 12 || Math.abs(current - previous) >= 8) {
+        const next = current > 12 && current > previous;
+        previous = current;
+        if (hidden !== next) {
+          hidden = next;
+          setHeaderHidden(next);
+        }
+      }
+    }
+
+    window.addEventListener("scroll", updateHeader, { passive: true });
+    return () => window.removeEventListener("scroll", updateHeader);
+  }, []);
+
   return <div className="site">
     <a className="skip-link" href="#content" onClick={event => {
       event.preventDefault();
       document.getElementById("content")?.focus();
     }}>Skip to content</a>
-    <header className="topbar">
-      <div className="shell masthead">
-        <a className="brand" href="#overview" aria-label="MarketHub Overview"><span className="mark" aria-hidden="true"><i /><i /><i /></span>MarketHub</a>
-        <div className="mast-actions"><span className="zone">{zone.replaceAll("_", " ")}</span><ThemeToggle /></div>
+    <header className="topbar" data-hidden={headerHidden || undefined}>
+      <div className="shell header-inner">
+        <a className="brand" href="#overview" aria-label="Argus Overview">
+          <span className="mark" aria-hidden="true" />Argus
+        </a>
+        <nav className="tabs" aria-label="Dashboard">
+          {(Object.keys(tabs) as Tab[]).map(key =>
+            <a key={key} href={`#${key}`} aria-current={tab === key ? "page" : undefined}>{tabs[key]}</a>
+          )}
+        </nav>
+        <div className="header-theme"><ThemeToggle /></div>
       </div>
     </header>
-    <nav className="shell tabs" aria-label="Dashboard">
-      {(Object.keys(tabs) as Tab[]).map(key =>
-        <a key={key} href={`#${key}`} aria-current={tab === key ? "page" : undefined}>{tabs[key]}</a>
-      )}
-    </nav>
     <main className="shell main" id="content" tabIndex={-1}>
       <div className="page-title"><h1>{tab === "overview" ? "Market overview" : tabs[tab]}</h1>
         {tab === "calendar" && <time className="calendar-today" dateTime={dayInZone(new Date(), zone)}>
@@ -63,50 +90,30 @@ export default function Dashboard() {
         </time>}
       </div>
       {tab === "overview" && <OverviewPanel resource={overview} zone={zone} />}
+      {tab === "crypto" && <CryptoPanel zone={zone} />}
+      {tab === "etf" && <EtfPanel />}
       {tab === "calendar" && <CalendarPanel zone={zone} />}
       {tab === "watchlist" && <WatchlistPanel />}
       {tab === "polymarket" && <Markets zone={zone} />}
-      {tab === "heatmap" && <HeatmapPanel />}
+      {tab === "heatmap" && <HeatmapPanel zone={zone} />}
       {tab === "news" && <NewsPanel zone={zone} />}
     </main>
   </div>;
 }
 
 function OverviewPanel({ resource, zone }: { resource: ReturnType<typeof useResource<Overview>>; zone: string }) {
-  const sources = resource.data?.sources ?? [];
   return <>
-    <MarketBoard />
-    <section className="overview-markets" aria-labelledby="overview-polymarket">
-      <div className="section-heading"><h2 id="overview-polymarket">Polymarket</h2><a href="#polymarket">Open watchlist</a></div>
-      <Markets zone={zone} />
-    </section>
+    <MarketBoard zone={zone} />
     {resource.error && <State error>{resource.error} <button className="text-button" onClick={resource.reload}>Retry</button></State>}
     {resource.data && <>
-      <div className="overview-grid feed-grid">
-        <section className="panel" aria-labelledby="weekly">
-          <div className="panel-head"><div><h2 id="weekly">This week</h2><p>Week of {dateLabel(resource.data.week_start)}</p></div><a href="#calendar">Calendar</a></div>
-          <EventList items={resource.data.events.slice(0, 5)} timezone={zone} />
-        </section>
-        <section className="panel">
-          <div className="panel-head"><h2>Market headlines</h2><a href="#news">All news</a></div>
-          {resource.data.news.items.length
-            ? <NoticeRows items={resource.data.news.items.slice(0, 5)} zone={zone} />
-            : <State>Headlines appear after the news collector runs.</State>}
-        </section>
-      </div>
+      <section className="panel" aria-labelledby="weekly">
+        <div className="panel-head"><div><h2 id="weekly">This week</h2><p>Week of {dateLabel(resource.data.week_start)}</p></div><a href="#calendar">Calendar</a></div>
+        <EventList items={resource.data.events.slice(0, 5)} timezone={zone} />
+      </section>
       {!!resource.data.alerts.items.length && <section className="panel">
         <div className="panel-head"><h2>New alerts</h2><a href="#news">News &amp; Alerts</a></div>
         <NoticeRows items={resource.data.alerts.items} zone={zone} />
       </section>}
-      <details className="panel disclosure">
-        <summary>Source status</summary>
-        <ul className="rows">{sources.map(source => <li className="data-row" key={source.job}>
-          <div className="row-main"><strong>{source.job.replaceAll("_", " ")}</strong>
-            {source.last_success_at_utc && <span>{dateLabel(source.last_success_at_utc, zone)} · {timeLabel(source.last_success_at_utc, zone)}</span>}
-            {source.error && <span>{source.error.replaceAll("_", " ")}</span>}
-          </div><Badge value={source.freshness} />
-        </li>)}</ul>
-      </details>
     </>}
   </>;
 }
@@ -116,19 +123,14 @@ function CalendarPanel({ zone }: { zone: string }) {
   const [offset, setOffset] = useState(0);
   const [widget, setWidget] = useState(false);
   const assets = useResource<Page<Asset>>("/watchlist?limit=500");
-  const params = new URLSearchParams({ offset: String(offset), limit: "30" });
+  const params = new URLSearchParams({ offset: String(offset), limit: "30", important: "true" });
   if (filters.type) params.set("types", filters.type);
   if (filters.start) params.set("start", filters.start);
   if (filters.end) params.set("end", filters.end);
-  if (!filters.start && !filters.end) {
-    const today = Date.now();
-    params.set("start", dayInZone(new Date(today - 7 * 86_400_000), zone));
-    params.set("end", dayInZone(new Date(today + 30 * 86_400_000), zone));
-  }
   if (filters.asset) params.set("watchlist_item_id", filters.asset);
   if (filters.only) params.set("watchlist_only", "true");
   const invalidRange = filters.start && filters.end && filters.start > filters.end;
-  const events = useResource<Page<CalendarEvent> & { timezone: string }>(invalidRange ? null : `/calendar?${params}`, 30_000);
+  const events = useResource<Page<CalendarEvent> & { timezone: string; delayed?: string[] }>(invalidRange ? null : `/calendar?${params}`, 60_000);
   function update<K extends keyof typeof filters>(key: K, value: typeof filters[K]) {
     setFilters(current => ({ ...current, [key]: value }));
     setOffset(0);
@@ -140,14 +142,13 @@ function CalendarPanel({ zone }: { zone: string }) {
         <div className="filters">
         <label>Event type<select value={filters.type} onChange={event => {
           update("type", event.target.value);
-          if (event.target.value === "macro") update("asset", "");
+          if (event.target.value === "macro" || event.target.value === "ipo") update("asset", "");
         }}>
           <option value="">All types</option><option value="earnings">Earnings</option>
-          <option value="macro">Macro</option><option value="unlocks">Token unlocks</option>
+          <option value="macro">Macro</option><option value="ipo">IPO</option><option value="unlocks">Token unlocks</option>
           <option value="protocol">Protocol events</option>
-          <option value="news">Watchlist news</option>
         </select></label>
-        <label>Asset<select value={filters.asset} disabled={filters.type === "macro"}
+        <label>Asset<select value={filters.asset} disabled={filters.type === "macro" || filters.type === "ipo"}
           onChange={event => update("asset", event.target.value)}>
           <option value="">All assets</option>{assets.data?.items.map(asset =>
             <option key={asset.id} value={asset.id}>{asset.symbol} · {asset.canonical_id}</option>
@@ -162,7 +163,8 @@ function CalendarPanel({ zone }: { zone: string }) {
       {assets.error && <State error>Asset filter: {assets.error}</State>}
       {events.pending && <State>Loading events…</State>}
       {events.error && <State error>{events.error} <button className="text-button" onClick={events.reload}>Retry</button></State>}
-      {events.data && <EventList items={events.data.items} timezone={events.data.timezone ?? zone} />}
+      {!!events.data?.delayed?.length && <State>Some scheduled events may be missing or delayed.</State>}
+      {events.data && <CalendarAgenda items={events.data.items} timezone={events.data.timezone ?? zone} />}
       {(offset > 0 || events.data?.next_offset != null) && <div className="panel-foot">
         <button type="button" className="secondary" disabled={!offset} onClick={() => setOffset(Math.max(0, offset - 30))}>Previous</button>
         <button type="button" className="secondary" disabled={events.data?.next_offset == null}
@@ -170,7 +172,7 @@ function CalendarPanel({ zone }: { zone: string }) {
       </div>}
     </section>
     <details className="panel disclosure" onToggle={event => setWidget(event.currentTarget.open)}>
-      <summary>Economic calendar <span>TradingView</span></summary>
+      <summary>Economic calendar</summary>
       {widget && <Widget kind="calendar" />}
     </details>
   </>;

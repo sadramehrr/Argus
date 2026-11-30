@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
-from backend.app.adapters.polymarket import search_markets
+from backend.app.adapters.polymarket import price_history, search_markets
 from backend.app.collectors.polymarket import PolymarketJobs
 from backend.app.config import Settings, Sources
 from backend.app.db import MacroEvent, make_engine
@@ -253,6 +253,23 @@ def test_selection_limit_and_idempotency(phase2):
     )
 
 
+def test_monthly_prices_use_polymarkets_named_interval():
+    now = int(datetime.now(UTC).timestamp())
+    rows = [{"t": now - 86400 * 28, "p": 0.2}, {"t": now - 86400, "p": 0.7}]
+
+    def respond(request):
+        assert request.url.path == "/batch-prices-history"
+        assert json.loads(request.content) == {
+            "markets": ["123"],
+            "interval": "1m",
+            "fidelity": 120,
+        }
+        return httpx.Response(200, json={"history": {"123": rows}})
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        assert price_history(client, ["123"], "1m") == {"series": {"123": rows}}
+
+
 def test_public_search_returns_nested_open_market_ids():
     active = {"id": "123", "question": "A market?", "active": True}
     closed = {"id": "124", "question": "Closed?", "closed": True}
@@ -261,6 +278,7 @@ def test_public_search_returns_nested_open_market_ids():
         assert request.url.path == "/public-search"
         assert request.url.params["q"] == "a market"
         assert request.url.params["page"] == "2"
+        assert request.url.params["events_status"] == "active"
         return httpx.Response(
             200,
             json={
@@ -311,6 +329,22 @@ def test_symbol_lookup_and_tradingview_import_use_canonical_ids(phase2, monkeypa
         "backend.app.adapters.assets.AssetDirectory.stocks",
         lambda self, http: ([stock("NASDAQ", "NVDA", "NVIDIA")], True),
     )
+    pairs = [
+        {
+            "asset_type": "crypto",
+            "symbol": "ETH",
+            "canonical_id": "ethereum",
+            "name": "Ethereum",
+            "exchange": exchange,
+            "tradingview_symbol": f"{exchange}:ETHUSD",
+            "pair": "ETH/USD",
+        }
+        for exchange in ("COINBASE", "KRAKEN")
+    ]
+    monkeypatch.setattr(
+        "backend.app.adapters.assets.AssetDirectory.pairs",
+        lambda self, http: (pairs, ["COINBASE", "KRAKEN"]),
+    )
     results = client.get("/api/v1/assets/search", params={"q": "nvidia"}).json()
     assert results["items"][0]["canonical_id"] == "NASDAQ:NVDA"
     imported = client.post(
@@ -329,3 +363,46 @@ def test_symbol_lookup_and_tradingview_import_use_canonical_ids(phase2, monkeypa
         "NASDAQ:NVDA",
         "ethereum",
     }
+    suggestions = client.get("/api/v1/assets/search", params={"q": "eth/us"}).json()[
+        "items"
+    ]
+    assert [item["tradingview_symbol"] for item in suggestions] == [
+        "COINBASE:ETHUSD",
+        "KRAKEN:ETHUSD",
+    ]
+    changed = client.post("/api/v1/watchlist", json=suggestions[1]).json()
+    assert changed["canonical_id"] == "ethereum"
+    assert changed["tradingview_symbol"] == "KRAKEN:ETHUSD"
+    assert len(client.get("/api/v1/watchlist").json()["items"]) == 2
+
+
+def test_chart_layout_survives_api_restart_and_stays_with_symbol(phase2):
+    client, _ = phase2
+    path = "/api/v1/charts/layout"
+    symbol = {"symbol": "BITSTAMP:BTCUSD"}
+    layout = {
+        "style": "line",
+        "scale": "log",
+        "indicators": ["ema50"],
+        "visible_range": {"start": "2026-11-18", "end": "2026-11-23"},
+        "annotations": [
+            {
+                "id": "level-1",
+                "tool": "level",
+                "start": {"day": "2026-11-23", "price": 62000},
+                "end": None,
+            }
+        ],
+    }
+    saved = client.patch(path, params=symbol, json=layout)
+    assert saved.status_code == 200
+    with TestClient(
+        create_app(client.app.state.settings),
+        base_url="http://localhost",
+        client=("127.0.0.1", 1234),
+    ) as restarted:
+        assert restarted.get(path, params=symbol).json() == layout
+        assert restarted.get(path, params={"symbol": "BITSTAMP:ETHUSD"}).json() is None
+
+    layout["annotations"][0]["tool"] = "trend"
+    assert client.patch(path, params=symbol, json=layout).status_code == 422

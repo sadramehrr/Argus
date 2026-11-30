@@ -1,7 +1,8 @@
 export type Page<T> = { items: T[]; next_offset: number | null; coverage?: string };
 export type Source = { job: string; freshness: string; last_success_at_utc?: string | null; error?: string | null };
 export type CalendarEvent = {
-  id: number; type: "earnings" | "macro" | "unlocks" | "protocol" | "news"; date: string; at_utc: string | null;
+  id: number; type: "earnings" | "macro" | "unlocks" | "protocol" | "news" | "ipo"; date: string; at_utc: string | null;
+  event_code?: string; session_label?: string | null; offer_amount_usd?: number;
   event_type?: "upgrade" | "governance_vote";
   report_at_utc?: string | null; end_date?: string | null;
   title?: string; ticker?: string; token_canonical_id?: string; status: string;
@@ -27,7 +28,7 @@ export type Snapshot = { id: number; outcome_id: number; sampled_at_utc: string;
 export type Change = { status: string; change_pp: number | string | null };
 export type Outcome = { id: number; label: string; latest: Snapshot | null; freshness: string;
   change_24h: Change; change_7d: Change };
-export type Market = { gamma_market_id: string; question: string; source_url: string; status: string;
+export type Market = { gamma_market_id: string; slug: string; question: string; source_url: string; status: string;
   category: string; end_at_utc: string | null; volume_24h: string | number | null;
   metadata_freshness: string; outcomes: Outcome[] };
 export type SearchResult = { gamma_market_id: string; question: string; event_title: string | null;
