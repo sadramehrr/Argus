@@ -74,10 +74,7 @@ def summarize_history(payload):
         "tvl": daily[latest],
         "change_1d": change(1),
         "change_7d": change(7),
-        "series": [
-            {"day": day, "tvl": value}
-            for day, value in daily.items()
-        ],
+        "series": [{"day": day, "tvl": value} for day, value in daily.items()],
     }
 
 

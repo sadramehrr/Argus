@@ -24,6 +24,8 @@ For an existing installation, stop any manually started worker before switching 
 
 ## Add data sources
 
+- **Crypto liquidations** — Set `COINALYZE_API_KEY` in the local `.env`, then restart the API. The heatmap groups reported USD liquidations from one supported perpetual contract per coin and exchange for BTC, ETH, SOL and XRP on Binance, Bybit, OKX and Hyperliquid. It refreshes every minute while the Crypto tab is visible and marks windows with incomplete data. [Coinalyze API documentation](https://api.coinalyze.net/v1/doc/)
+
 - **Watchlist** — Add assets in the dashboard. Optional YAML imports run once at startup. For Compose, copy the sample to `config/watchlist.yaml`, review its entries, then start the worker.
 - **Earnings** — Set `ALPHA_VANTAGE_API_KEY` in a repository-root `.env` to enable collection. The two earnings jobs share a default budget of 25 calls per UTC day, including retries. Provider entitlements can vary. Unprovided fields remain empty. [Alpha Vantage documentation](https://www.alphavantage.co/documentation/)
 - **Macro** — The BLS and Fed calendars use public release schedules. Release values and consensus are shown only when available from a supported source. [BLS schedule](https://www.bls.gov/schedule/news_release/) · [FOMC calendar](https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm)

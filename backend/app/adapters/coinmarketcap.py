@@ -7,12 +7,11 @@ from time import monotonic
 from backend.app.adapters.crypto_networks import CachedFeed
 from backend.app.adapters.http import SourceError, get
 
-LISTINGS = (
-    "https://pro-api.coinmarketcap.com/public-api/v3/cryptocurrency/listings/latest"
-)
 QUOTE_REFRESH_SECONDS = 20
+HEATMAP_MAX_QUOTE_AGE = timedelta(minutes=5)
 RANKINGS = "https://api.coinmarketcap.com/data-api/v3/cryptocurrency/listing"
 RANKING_PAGE_SIZE = 10
+HEATMAP_SIZE = 20
 
 
 def optional_amount(quote, field):
@@ -24,14 +23,49 @@ def optional_amount(quote, field):
     )
 
 
-def heatmap_records(payload):
+def listing_data(client, start, limit):
+    payload = get(
+        client,
+        RANKINGS,
+        params={
+            "start": start,
+            "limit": limit,
+            "sortBy": "market_cap",
+            "sortType": "desc",
+            "convert": "USD",
+            "cryptoType": "all",
+            "tagType": "all",
+        },
+    ).json()
+    if str(payload["status"]["error_code"]) != "0":
+        raise SourceError("coinmarketcap_rankings_unavailable")
+    return payload["data"]
+
+
+def usd_quote(row):
+    return next(
+        (quote for quote in row.get("quotes", []) if quote["name"] == "USD"), {}
+    )
+
+
+def quote_timestamp(quote):
+    value = quote.get("lastUpdated")
+    if not isinstance(value, str):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return at if at.tzinfo is not None else None
+
+
+def heatmap_records(rows):
     items = []
-    timestamps = []
-    for row in payload["data"]:
+    for row in rows:
         try:
-            usd = next(quote for quote in row["quote"] if quote["symbol"] == "USD")
-            cap, change = usd["market_cap"], usd["percent_change_24h"]
-            if not (isfinite(cap) and cap > 0 and isfinite(change)):
+            usd = usd_quote(row)
+            cap, change = optional_amount(usd, "marketCap"), usd.get("percentChange24h")
+            if not cap or type(change) not in (int, float) or not isfinite(change):
                 continue
             items.append(
                 {
@@ -41,23 +75,17 @@ def heatmap_records(payload):
                     "market_cap": cap,
                     "change_pct": change,
                     "price": optional_amount(usd, "price"),
-                    "volume_24h": optional_amount(usd, "volume_24h"),
-                    "updated_at": None,
+                    "volume_24h": optional_amount(usd, "volume24h"),
+                    "updated_at": quote_timestamp(usd),
                 }
             )
-            timestamp = usd.get("last_updated")
-            if isinstance(timestamp, str):
-                try:
-                    at = datetime.fromisoformat(timestamp)
-                except ValueError:
-                    continue
-                if at.tzinfo is not None:
-                    timestamps.append(at)
-                    items[-1]["updated_at"] = at
-        except (KeyError, TypeError, StopIteration):
+        except (AttributeError, KeyError, TypeError):
             continue
     if not items:
         raise ValueError("No CoinMarketCap listings with daily changes")
+    timestamps = [
+        item["updated_at"] for item in items if item["updated_at"] is not None
+    ]
     return {
         "items": sorted(items, key=lambda item: item["market_cap"], reverse=True),
         "updated_at": min(timestamps) if len(timestamps) == len(items) else None,
@@ -75,10 +103,13 @@ class CryptoHeatmap:
         with self.lock:
             if monotonic() >= self.refresh_after:
                 try:
-                    response = get(
-                        client, LISTINGS, params={"limit": 20, "convert": "USD"}
-                    )
-                    self.cache = heatmap_records(response.json())
+                    data = listing_data(client, 1, HEATMAP_SIZE)
+                    snapshot = heatmap_records(data["cryptoCurrencyList"])
+                    cached_at = self.cache["updated_at"] if self.cache else None
+                    updated_at = snapshot["updated_at"]
+                    if cached_at and (updated_at is None or updated_at < cached_at):
+                        raise SourceError("coinmarketcap_heatmap_older_quotes")
+                    self.cache = snapshot
                     self.stale = False
                     self.refresh_after = monotonic() + QUOTE_REFRESH_SECONDS
                 except (SourceError, KeyError, ValueError, TypeError) as error:
@@ -95,35 +126,19 @@ class CryptoHeatmap:
             if self.cache is None:
                 raise SourceError("coinmarketcap_unavailable")
             updated_at = self.cache["updated_at"]
-            delayed = updated_at is not None and datetime.now(
-                UTC
-            ) - updated_at > timedelta(seconds=90)
+            delayed = (
+                updated_at is None
+                or datetime.now(UTC) - updated_at > HEATMAP_MAX_QUOTE_AGE
+            )
             return {**self.cache, "stale": self.stale or delayed}
 
 
 def ranking_page(client, page):
     start = (page - 1) * RANKING_PAGE_SIZE + 1
-    payload = get(
-        client,
-        RANKINGS,
-        params={
-            "start": start,
-            "limit": RANKING_PAGE_SIZE,
-            "sortBy": "market_cap",
-            "sortType": "desc",
-            "convert": "USD",
-            "cryptoType": "all",
-            "tagType": "all",
-        },
-    ).json()
-    if str(payload["status"]["error_code"]) != "0":
-        raise SourceError("coinmarketcap_rankings_unavailable")
-    data = payload["data"]
+    data = listing_data(client, start, RANKING_PAGE_SIZE)
     items = []
     for rank, row in enumerate(data["cryptoCurrencyList"], start):
-        usd = next(
-            (quote for quote in row.get("quotes", []) if quote["name"] == "USD"), {}
-        )
+        usd = usd_quote(row)
         changes = {key: usd.get("percentChange" + key) for key in ("1h", "24h", "7d")}
         items.append(
             {

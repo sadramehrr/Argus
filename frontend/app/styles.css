@@ -544,6 +544,19 @@ select { appearance: none; padding-right: 1.65rem !important; background-image: 
 .chart-viewport:is(:fullscreen, [data-expanded]) .saved-chart-plot { flex: 1; height: 0; min-height: 0; }
 .crypto-dashboard { display: grid; gap: 1.6rem; }
 .coin-rankings { background: var(--surface); border-radius: 1rem; }
+.sentiment-strip { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1rem; min-height: 3rem; padding: .5rem 1.25rem; border-bottom: 1px solid var(--line); }
+.sentiment-strip h2 { font-size: .88rem; white-space: nowrap; }
+.sentiment-reading { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: .28rem .55rem; }
+.sentiment-reading strong { font-size: 1.23rem; font-variant-numeric: tabular-nums; line-height: 1.2; }
+.sentiment-reading strong span { margin-left: .1rem; color: var(--muted); font-size: .74rem; font-weight: 500; }
+.sentiment-classification { font-size: .8rem; font-weight: 650; color: var(--muted); }
+.sentiment-classification:is([data-tone="fear"], [data-tone="extreme fear"]) { color: var(--market-down); }
+.sentiment-classification:is([data-tone="greed"], [data-tone="extreme greed"]) { color: var(--market-up); }
+.sentiment-change, .sentiment-meta { color: var(--muted); font-size: .74rem; white-space: nowrap; }
+.sentiment-meta:last-child { margin-left: auto; }
+.sentiment-meter { display: block; position: relative; width: clamp(5rem, 11vw, 9.5rem); height: .3rem; margin-inline: .35rem; border-radius: 1rem; background: linear-gradient(90deg, #f05161, #e8804c 25%, #e5b24a 50%, #9cb44e 75%, #36b980); }
+.sentiment-meter > span { position: absolute; top: 50%; width: .68rem; height: .68rem; translate: -50% -50%; border-radius: 50%; border: 2px solid var(--surface); background: var(--ink); }
+@media (max-width: 600px) { .sentiment-meta:last-child { margin-left: 0; } }
 .coin-ranking-loading { min-height: 28rem; }
 .ranking-source, .ranking-pagination > span, .coin-rank { color: var(--muted); font-size: .8rem; }
 .ranking-source { text-align: end; }
@@ -576,6 +589,75 @@ select { appearance: none; padding-right: 1.65rem !important; background-image: 
 .ranking-pagination { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .65rem; padding: .8rem 1.25rem; border-top: 1px solid var(--line); }
 .ranking-pagination .secondary { min-height: 34px; }
 .tvl-panel { background: var(--surface); border-radius: 1rem; }
+.liquidations-panel { background: var(--surface); border-radius: 1rem; }
+.liquidation-header { flex-wrap: wrap; align-items: flex-start; }
+.liquidation-status { display: inline-flex; align-items: center; gap: .45rem; color: var(--positive-ink); font-size: .79rem; white-space: nowrap; }
+.liquidation-status::before, .liquidation-dot { content: ""; width: .43rem; height: .43rem; display: inline-block; border-radius: 50%; background: var(--market-up-fill); }
+.liquidation-status[data-stale] { color: var(--warning-ink); }
+.liquidation-status[data-stale]::before { background: currentColor; }
+.liquidation-layout { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: clamp(1.1rem, 3vw, 2.4rem); padding-inline: 1.25rem; }
+.liquidation-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .55rem; }
+.liquidation-toolbar, .liquidation-totals h3 { min-height: 36px; margin: 0 0 .7rem; }
+.liquidation-toolbar { justify-content: space-between; }
+.liquidation-toolbar .segmented { gap: .1rem; padding: .12rem; background: var(--paper); border-radius: .6rem; }
+.liquidation-toolbar .segmented button { min-height: 31px; padding: .25rem .52rem; }
+.liquidation-map { position: relative; height: clamp(280px, 27vw, 365px); overflow: hidden; border-radius: .8rem; background: var(--paper); isolation: isolate; }
+.liquidation-tile { position: absolute; display: grid; place-items: center; overflow: hidden; min-width: 0; min-height: 0; border: 1px solid var(--surface); padding: 0; color: #fff; background: linear-gradient(145deg, #485670, #394762); container: liquidation-tile / size; }
+.liquidation-tile[data-side="long"] { background: linear-gradient(145deg, #117365, #08594f); }
+.liquidation-tile[data-side="short"] { background: linear-gradient(145deg, #9b3655, #842b4c); }
+.liquidation-tile[aria-pressed="true"] { box-shadow: inset 0 0 0 1px rgb(255 255 255 / .6); }
+.liquidation-tile:is(:hover, :focus-visible) { box-shadow: inset 0 0 0 2px rgb(255 255 255 / .9); z-index: 1; }
+.liquidation-tile:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
+.liquidation-logo { display: inline-grid; place-items: center; width: 1.2rem; height: 1.2rem; flex: none; }
+.liquidation-logo img { display: block; width: 100%; height: 100%; object-fit: contain; border-radius: 24%; }
+.liquidation-logo img[hidden] { display: none; }
+.liquidation-logo:has(img[hidden]) { display: none; }
+.liquidation-tile-copy { display: grid; justify-items: center; min-width: 0; max-width: 100%; gap: clamp(.16rem, 3cqmin, .42rem); padding: 0 .3rem; line-height: 1.12; }
+.liquidation-tile-heading { display: flex; align-items: center; justify-content: center; gap: clamp(.2rem, 4cqmin, .55rem); min-width: 0; max-width: 100%; font-size: clamp(.71rem, 9.5cqmin, 1.13rem); font-weight: 650; }
+.liquidation-tile-heading .liquidation-logo { width: clamp(13px, 23cqmin, 34px); height: clamp(13px, 23cqmin, 34px); }
+.liquidation-tile-heading > span:last-child, .liquidation-tile-copy > strong { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.liquidation-tile-copy > strong { font-size: clamp(.8rem, 14cqmin, 1.95rem); font-variant-numeric: tabular-nums; letter-spacing: -.025em; }
+@container liquidation-tile (width < 94px) and (height >= 53px) {
+  .liquidation-tile-heading { flex-direction: column; }
+}
+@container liquidation-tile (height < 39px) or (width < 48px) {
+  .liquidation-tile-copy > strong { display: none; }
+}
+@container liquidation-tile (width < 55px) {
+  .liquidation-tile-heading > span:last-child { display: none; }
+}
+@container liquidation-tile (height < 15px) or (width < 15px) {
+  .liquidation-tile-copy { visibility: hidden; }
+}
+.liquidation-map-note, .liquidation-source { display: flex; flex-wrap: wrap; gap: .25rem 1rem; color: var(--muted); font-size: .77rem; }
+.liquidation-map-note { margin: .55rem 0 .8rem; }
+.liquidation-map-note i { margin-right: .18rem; }
+.liquidation-dot.short { background: var(--market-down-fill); }
+.liquidation-detail { display: grid; grid-template-columns: minmax(0, 1.4fr) repeat(2, minmax(0, 1fr)); gap: .65rem; border-top: 1px solid var(--line); padding-top: .65rem; overflow-wrap: anywhere; }
+.liquidation-detail dt { display: flex; align-items: center; gap: .35rem; min-height: 1.25rem; }
+.liquidation-detail dd { font-weight: 650; }
+.liquidations-panel dl { margin: 0; }
+.liquidations-panel dt, .liquidation-window-heading > span, .liquidation-window-row > span:first-child, .liquidation-summary { color: var(--muted); font-size: .78rem; }
+.liquidations-panel dd, .liquidation-window-row { margin: 0; font-size: .84rem; font-variant-numeric: tabular-nums; }
+.liquidations-panel .long:not(.liquidation-dot) { color: var(--market-up); }
+.liquidations-panel .short:not(.liquidation-dot) { color: var(--market-down); }
+.liquidation-totals h3 { display: flex; align-items: center; }
+.liquidation-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .6rem; }
+.liquidation-window { min-width: 0; padding: clamp(.6rem, 1.2vw, .95rem); background: var(--paper); border: 0; border-radius: .65rem; text-align: left; }
+.liquidation-window:hover { background: var(--soft); }
+.liquidation-window[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
+.liquidation-window-heading, .liquidation-window-row { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 0 .3rem; }
+.liquidation-window-heading { margin-bottom: .25rem; }
+.liquidation-window strong { font-size: clamp(.96rem, 2vw, 1.55rem); letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.liquidation-window small { display: block; margin-top: .3rem; color: var(--muted); font-size: .71rem; }
+.liquidation-split { display: block; height: .2rem; margin-top: .55rem; overflow: hidden; border-radius: .2rem; background: var(--market-down-fill); }
+.liquidation-split > span { display: block; height: 100%; background: var(--market-up-fill); }
+.liquidation-summary { display: grid; gap: .4rem; margin-top: .8rem; }
+.liquidation-summary > div { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: .4rem; }
+.liquidation-summary strong { display: flex; align-items: center; gap: .4rem; color: var(--ink); font-size: .85rem; }
+.liquidation-summary strong > span:last-child { color: var(--muted); font-variant-numeric: tabular-nums; }
+.liquidation-source { justify-content: space-between; padding: .8rem 1.25rem 1rem; }
+@media (max-width: 800px) { .liquidation-layout { grid-template-columns: minmax(0, 1fr); } }
 .tvl-panel > .panel-head { padding-bottom: .7rem; }
 .tvl-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); padding: 0 1.25rem 1.1rem; }
 .tvl-chart { min-width: 0; padding-right: 1.25rem; }

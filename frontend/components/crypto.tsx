@@ -5,6 +5,7 @@ import { dateLabel, timeLabel, type CalendarEvent, type Notice, type Page } from
 import { MARKET_REFRESH_MS, useResource } from "../lib/use-resource";
 import { useLiveCoinPrices } from "../lib/use-live-coin-prices";
 import { CoinLogo } from "./coin-logo";
+import { LiquidationsPanel } from "./liquidations";
 import { NoticeRows } from "./news";
 import { EventList, External, State } from "./shared";
 
@@ -25,6 +26,31 @@ type CoinRanking = {
   changes: Record<"1h" | "24h" | "7d", number | null>;
 };
 type RankingPage = { items: CoinRanking[]; page: number; total: number; stale: boolean };
+type Sentiment = { score: number; classification: string; observed_at: string; change: number | null; stale: boolean };
+
+function FearGreedStrip() {
+  const { data, pending, error } = useResource<Sentiment>("/crypto/fear-greed", 300_000);
+
+  return <section className="sentiment-strip" aria-label="Crypto Fear & Greed Index">
+    <h2>Fear &amp; Greed</h2>
+    {data ? <>
+      <div className="sentiment-reading">
+        <strong>{data.score}<span>/100</span></strong>
+        <span className="sentiment-classification" data-tone={data.classification.toLowerCase()}>{data.classification}</span>
+        {data.change != null && <span className="sentiment-change" title="Change since the previous report">{data.change > 0 ? "+" : ""}{data.change} pts</span>}
+      </div>
+      <span className="sentiment-meter" role="meter" aria-label="Fear to greed" aria-valuemin={0} aria-valuemax={100}
+        aria-valuenow={data.score} aria-valuetext={`${data.score} out of 100, ${data.classification}`}>
+        <span style={{ left: `${data.score}%` }} />
+      </span>
+    </> : <span className="sentiment-meta">{pending ? "Loading…" : "Unavailable"}</span>}
+    <span className="sentiment-meta">
+      {data && <><time dateTime={data.observed_at}>{dateLabel(data.observed_at, "UTC")}</time> · </>}
+      <External url="https://alternative.me/crypto/fear-and-greed-index/">Alternative.me</External>
+      {(data?.stale || (data && error)) && <> · Older reading</>}
+    </span>
+  </section>;
+}
 
 function Change({ value }: { value?: number | null }) {
   if (value == null) return <span className="missing" aria-label="Unavailable">—</span>;
@@ -61,6 +87,7 @@ function MarketCapRankings() {
   const pageCount = data ? Math.max(1, Math.ceil(data.total / coinsPerPage)) : null;
 
   return <section className="panel coin-rankings" aria-labelledby="coin-rankings-title">
+    <FearGreedStrip />
     <header className="panel-head">
       <h2 id="coin-rankings-title">Market cap ranking</h2>
       <span className="ranking-source">CoinMarketCap{data?.stale ? " · Saved quotes" : ""} · Coinbase prices <span className="ranking-live-dot" aria-hidden="true" /> live where available</span>
@@ -119,6 +146,7 @@ export function CryptoPanel({ zone }: { zone: string }) {
   ];
   return <div className="crypto-dashboard">
     <MarketCapRankings />
+    <LiquidationsPanel zone={zone} />
     <section className="panel tvl-panel" aria-labelledby="tvl-title">
       <header className="panel-head"><h2 id="tvl-title">TVL</h2></header>
       {current.pending && !networks.data && <State>Loading TVL data…</State>}

@@ -27,6 +27,7 @@ class Settings(BaseSettings):
     unlocks_path: Path = Path("data/curated_unlocks.csv")
     alpha_vantage_api_key: SecretStr = SecretStr("")
     coingecko_demo_api_key: SecretStr = SecretStr("")
+    coinalyze_api_key: SecretStr = SecretStr("")
     alpha_vantage_daily_budget: int = Field(default=25, ge=1, le=25)
     frontend_origin: str = "http://localhost:3000"
     curated_events_path: Path = Path("data/curated_events.yaml")

@@ -30,6 +30,7 @@ from backend.app.adapters.crypto_networks import (
 )
 from backend.app.adapters.etfs import EtfFeed
 from backend.app.adapters.http import SourceError
+from backend.app.adapters.liquidations import Liquidations
 from backend.app.adapters.polymarket import (
     discover_markets,
     finance_events,
@@ -37,6 +38,7 @@ from backend.app.adapters.polymarket import (
     price_history,
     search_markets,
 )
+from backend.app.adapters.sentiment import fear_and_greed, sentiment_is_old
 from backend.app.adapters.taiwan import TaiwanHeatmap
 from backend.app.adapters.upcoming import UpcomingCalendar
 from backend.app.chart_layouts import SavedChartLayout
@@ -156,6 +158,8 @@ def create_app(settings: Settings | None = None):
         app.state.settings = settings
         app.state.crypto_heatmap = CryptoHeatmap()
         app.state.crypto_rankings = CryptoRankings()
+        app.state.liquidations = Liquidations()
+        app.state.crypto_sentiment = CachedFeed(fear_and_greed, 300)
         app.state.upcoming_calendar = UpcomingCalendar()
         app.state.etfs = EtfFeed()
         app.state.crypto_metrics = CachedFeed(network_metrics, 300)
@@ -543,6 +547,16 @@ def crypto_networks(request: Request):
         raise HTTPException(503, "DefiLlama TVL data is unavailable") from None
 
 
+@api.get("/crypto/fear-greed")
+def crypto_fear_greed(request: Request):
+    try:
+        with httpx.Client(timeout=4) as client:
+            data = request.app.state.crypto_sentiment.read(client)
+    except SourceError:
+        raise HTTPException(503, "Fear & Greed is unavailable") from None
+    return {**data, "stale": data["stale"] or sentiment_is_old(data["observed_at"])}
+
+
 @api.get("/crypto/networks/current")
 def current_crypto_networks(request: Request):
     try:
@@ -598,6 +612,13 @@ def crypto_heatmap(request: Request):
             return request.app.state.crypto_heatmap.read(client)
     except SourceError:
         raise HTTPException(503, "The CoinMarketCap feed is unavailable") from None
+
+
+@api.get("/crypto/liquidations")
+def crypto_liquidations(request: Request):
+    key = request.app.state.settings.coinalyze_api_key.get_secret_value().strip()
+    with httpx.Client(timeout=4) as client:
+        return request.app.state.liquidations.read(client, key)
 
 
 @api.get("/heatmap/taiwan")

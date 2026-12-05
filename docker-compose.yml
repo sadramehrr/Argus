@@ -1,7 +1,7 @@
 x-backend: &backend
   image: markethub-backend:local
   build: .
-  environment:
+  environment: &backend-env
     DATABASE_URL: sqlite:///data/market_hub.db
     APP_TIMEZONE: ${APP_TIMEZONE:-Europe/Berlin}
     WATCHLIST_PATH: config/watchlist.yaml
@@ -30,6 +30,9 @@ services:
 
   api:
     <<: *backend
+    environment:
+      <<: *backend-env
+      COINALYZE_API_KEY: ${COINALYZE_API_KEY:-}
     network_mode: service:dashboard
     depends_on:
       migrate:

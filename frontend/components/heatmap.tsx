@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { dateLabel } from "../lib/api";
+import { treemap } from "../lib/treemap";
 import { MARKET_REFRESH_MS, useResource } from "../lib/use-resource";
 import { CoinLogo } from "./coin-logo";
 import { State } from "./shared";
@@ -33,32 +34,10 @@ type CryptoAsset = {
   updated_at?: string | null;
 };
 type CryptoData = { stale: boolean; updated_at: string | null; items: CryptoAsset[] };
-type Bounds = { x: number; y: number; width: number; height: number };
-type Tile = { asset: CryptoAsset; bounds: Bounds };
 type QuoteTarget = { id: number; x: number; y: number };
 const usd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumSignificantDigits: 6 });
 const compactUsd = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", notation: "compact", maximumFractionDigits: 2 });
 const percent = (value: number) => `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
-
-function treemap(items: CryptoAsset[], bounds: Bounds): Tile[] {
-  if (items.length === 1) return [{ asset: items[0], bounds }];
-  const total = items.reduce((sum, item) => sum + item.market_cap, 0);
-  let split = 1;
-  let first = items[0].market_cap;
-  while (split < items.length - 1) {
-    const next = first + items[split].market_cap;
-    if (Math.abs(next - total / 2) >= Math.abs(first - total / 2)) break;
-    first = next;
-    split++;
-  }
-  const { x, y, width, height } = bounds;
-  const share = first / total;
-  const horizontal = width * 1.5 >= height;
-  const left = horizontal ? { ...bounds, width: width * share } : { ...bounds, height: height * share };
-  const right = horizontal ? { x: x + left.width, y, width: width - left.width, height }
-    : { x, y: y + left.height, width, height: height - left.height };
-  return [...treemap(items.slice(0, split), left), ...treemap(items.slice(split), right)];
-}
 
 function CryptoTreemap({ zone }: { zone: string }) {
   const { data, pending, error, reload } = useResource<CryptoData>("/heatmap/crypto", 20_000);
@@ -68,7 +47,7 @@ function CryptoTreemap({ zone }: { zone: string }) {
   if (pending) return <State>Loading CoinMarketCap data…</State>;
   if (error && !data) return <State error>{error} <button className="text-button" onClick={reload}>Retry</button></State>;
   if (!data?.items.length) return null;
-  const tiles = treemap(data.items, { x: 0, y: 0, width: 100, height: 100 });
+  const tiles = treemap(data.items, asset => asset.market_cap);
   const target = hovered ?? focused;
   const quote = data.items.find(item => item.id === target?.id);
   const quoteTime = new Intl.DateTimeFormat("en-GB", {
@@ -79,7 +58,7 @@ function CryptoTreemap({ zone }: { zone: string }) {
       if (event.key === "Escape") { setHovered(undefined); setFocused(undefined); }
     }}>
       <div role="group" aria-label="Cryptocurrencies by market cap and 24-hour change">
-        {tiles.map(({ asset, bounds: { x, y, width, height } }) => {
+        {tiles.map(({ item: asset, bounds: { x, y, width, height } }) => {
           const change = asset.change_pct;
           const label = percent(change);
           const strength = 30 + Math.min(Math.abs(change) * 14, 70);
