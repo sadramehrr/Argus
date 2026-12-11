@@ -1,12 +1,16 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+
+import httpx
 
 from backend.app.adapters.http import SourceError, get, request
 
 GAMMA = "https://gamma-api.polymarket.com"
 MIDPOINTS = "https://clob.polymarket.com/midpoints"
+PRICE_HISTORY = "https://data-api.polymarket.com/v2/prices-history"
 
 
 @dataclass(frozen=True)
@@ -21,6 +25,20 @@ def array(value) -> list:
     if not isinstance(value, list):
         raise TypeError("Expected a Gamma array")
     return value
+
+
+def deadline_passed(value, now):
+    if not isinstance(value, str):
+        return False
+    try:
+        end = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    if end.tzinfo is None:
+        end = end.replace(tzinfo=UTC)
+        if len(value) == 10:
+            end += timedelta(days=1)
+    return end <= now
 
 
 def search_markets(client, query: str, page: int):
@@ -38,8 +56,10 @@ def search_markets(client, query: str, page: int):
         },
     ).json()
     items = {}
+    now = datetime.now(UTC)
     for event in data.get("events") or []:
         for market in event.get("markets") or []:
+            end = market.get("endDate") or event.get("endDate")
             market_id = str(market.get("id", ""))
             if not market_id.isascii() or not market_id.isdecimal():
                 continue
@@ -48,6 +68,7 @@ def search_markets(client, query: str, page: int):
                 or market.get("active") is False
                 or market.get("acceptingOrders") is False
                 or not market.get("question")
+                or deadline_passed(end, now)
             ):
                 continue
             items.setdefault(
@@ -56,7 +77,7 @@ def search_markets(client, query: str, page: int):
                     "gamma_market_id": market_id,
                     "question": market["question"],
                     "event_title": event.get("title"),
-                    "end_at_utc": market.get("endDate") or event.get("endDate"),
+                    "end_at_utc": end,
                 },
             )
     return {
@@ -79,6 +100,7 @@ def discover_markets(client):
     if not isinstance(rows, list):
         raise TypeError("Expected a Polymarket market list")
     items = []
+    now = datetime.now(UTC)
     for row in rows:
         market_id = str(row.get("id", ""))
         if not (market_id.isascii() and market_id.isdecimal() and row.get("question")):
@@ -87,6 +109,7 @@ def discover_markets(client):
             row.get("closed")
             or row.get("active") is False
             or row.get("acceptingOrders") is False
+            or deadline_passed(row.get("endDate"), now)
         ):
             continue
         items.append(
@@ -158,7 +181,13 @@ def preview_market(row):
 
 
 def preview_event(event, rows):
-    markets = [market for row in rows if (market := preview_market(row)) is not None]
+    now = datetime.now(UTC)
+    markets = [
+        market
+        for row in rows
+        if not deadline_passed(row.get("endDate") or event.get("endDate"), now)
+        and (market := preview_market(row)) is not None
+    ]
     if not markets:
         return None
     return {
@@ -183,6 +212,7 @@ def finance_events(client, category):
             "closed": "false",
             "order": "volume24hr",
             "ascending": "false",
+            "end_date_min": datetime.now(UTC).isoformat(),
             "limit": 14,
         },
     )
@@ -203,7 +233,15 @@ def market_preview(client, market_id):
         return None
     row = rows[0]
     event = (row.get("events") or [{}])[0]
-    preview = preview_event({**row, **event, "title": row["question"]}, [row])
+    preview = preview_event(
+        {
+            **row,
+            **event,
+            "title": row["question"],
+            "endDate": row.get("endDate") or event.get("endDate"),
+        },
+        [row],
+    )
     if (
         preview
         and event.get("slug")
@@ -216,38 +254,49 @@ def market_preview(client, market_id):
 
 def price_history(client, assets, interval):
     end = int(datetime.now(UTC).timestamp())
-    hours, fidelity = {
-        "1h": (1, 1),
-        "1d": (24, 5),
-        "1w": (168, 30),
-        "1m": (None, 120),
-        "all": (None, 1440),
-    }[interval]
-    body = {"markets": assets, "fidelity": fidelity}
-    if hours is not None:
-        body.update(start_ts=end - hours * 3600, end_ts=end)
-    else:
-        body["interval"] = "1m" if interval == "1m" else "max"
-    response = client.post(
-        "https://clob.polymarket.com/batch-prices-history", json=body
-    )
-    response.raise_for_status()
-    history = response.json()["history"]
-    series = {}
-    for asset in assets:
+    bucket = {"1h": 60, "1d": 300, "1w": 1800, "1m": 1800, "all": None}[interval]
+
+    def read(asset):
+        params = {
+            "token_id": asset,
+            "interval": "max" if interval == "all" else interval,
+        }
+        if bucket is not None:
+            params["bucket_seconds"] = bucket
         points = {}
-        for row in history.get(asset, []):
-            value = row.get("p")
-            stamp = row.get("t")
-            if (
-                isinstance(stamp, int)
-                and 0 < stamp <= end
-                and isinstance(value, (float, int))
-                and 0 <= value <= 1
-            ):
-                points[stamp] = value
-        series[asset] = [{"t": stamp, "p": points[stamp]} for stamp in sorted(points)]
-    return {"series": series}
+        try:
+            for _ in range(3):
+                response = client.get(PRICE_HISTORY, params=params)
+                response.raise_for_status()
+                payload = response.json()
+                for row in payload["data"]:
+                    value, stamp = row.get("price"), row.get("timestamp")
+                    if (
+                        type(stamp) is int
+                        and 0 < stamp <= end
+                        and type(value) in (float, int)
+                        and 0 <= value <= 1
+                    ):
+                        points[stamp] = value
+                cursor = payload["pagination"].get("next_cursor")
+                if not cursor:
+                    return [
+                        {"t": stamp, "p": points[stamp]} for stamp in sorted(points)
+                    ]
+                params["cursor"] = cursor
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        return None
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        values = list(pool.map(read, assets))
+    partial = any(value is None for value in values)
+    if partial and not any(values):
+        raise SourceError("polymarket_price_history_unavailable")
+    return {
+        "series": dict(zip(assets, (value or [] for value in values), strict=True)),
+        "partial": partial,
+    }
 
 
 def market_metadata(client, market_id: str) -> MarketMetadata:

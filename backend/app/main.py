@@ -1,6 +1,6 @@
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
@@ -761,10 +761,12 @@ class MarketSelection(BaseModel, extra="forbid"):
 
 
 def selection(row, market):
+    end = market.end_at_utc if market else None
     return {
         **fields(row),
         "status": market.status if market else "pending_metadata",
         "question": market.question if market else None,
+        "end_at_utc": end.replace(tzinfo=UTC) if end and end.tzinfo is None else end,
     }
 
 
@@ -897,7 +899,14 @@ def polymarket_prices(
     try:
         with httpx.Client(timeout=6) as client:
             return price_history(client, list(dict.fromkeys(assets)), interval)
-    except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+    except (
+        SourceError,
+        httpx.HTTPError,
+        ValueError,
+        KeyError,
+        TypeError,
+        AttributeError,
+    ):
         raise HTTPException(
             503, "Polymarket price history is temporarily unavailable"
         ) from None

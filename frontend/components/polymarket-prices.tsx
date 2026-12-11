@@ -132,7 +132,7 @@ export function PolymarketPrices({ markets, zone, marketId, onPick }: {
   const ids = options.map(option => option.id).join(",");
   const params = new URLSearchParams({ interval });
   if (ids) for (const id of ids.split(",")) params.append("assets", id);
-  const history = useResource<{ series: PriceSeries }>(ids ? `/polymarket/chart?${params}` : null, 45_000);
+  const history = useResource<{ series: PriceSeries; partial?: boolean }>(ids ? `/polymarket/chart?${params}` : null, 45_000);
   const live = useMarketStream(ids);
   const { points, last } = useMemo(() => {
     const points: PriceSeries = {};
@@ -146,6 +146,7 @@ export function PolymarketPrices({ markets, zone, marketId, onPick }: {
     }
     return { points, last };
   }, [history.data, live.prices, options]);
+  const hasTrend = Object.values(points).some(values => values.length > 1);
 
   useEffect(() => {
     if (!container.current) return;
@@ -202,7 +203,8 @@ export function PolymarketPrices({ markets, zone, marketId, onPick }: {
 
   return <>
     <div className="prediction-chart-controls">
-      <span className="prediction-feed" data-live={live.connected || undefined}>{live.connected ? "Live odds" : "Polymarket odds"}</span>
+      <span className="prediction-feed" data-live={live.connected || undefined}>{live.connected ? "Live odds" : "Polymarket odds"}
+        {hasTrend && history.data?.partial && " · Partial history"}</span>
       <div className="segmented" role="group" aria-label="Chart range">
         {(Object.keys(spans) as (keyof typeof spans)[]).map(span => <button type="button" key={span}
           aria-pressed={span === interval} onClick={() => setInterval(span)}>{spans[span]}</button>)}
@@ -211,8 +213,8 @@ export function PolymarketPrices({ markets, zone, marketId, onPick }: {
     <ChartViewport><div className="prediction-chart">
       <div ref={container} className="prediction-chart-plot" role="img" aria-label="Polymarket probability over time" />
       {history.pending && <div className="prediction-chart-state"><State>Loading price history…</State></div>}
-      {!history.pending && !Object.values(points).some(values => values.length > 1) && <div className="prediction-chart-state">
-        <State error={!!history.error}>{history.error ?? "Not enough published prices in this range."}
+      {!history.pending && !hasTrend && <div className="prediction-chart-state">
+        <State error={!!history.error}>{history.error ?? (history.data?.partial ? "Some price history is unavailable." : "Not enough published prices in this range.")}
           {history.error && <button className="text-button" onClick={history.reload}>Retry</button>}
         </State>
       </div>}

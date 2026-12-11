@@ -36,7 +36,7 @@ export function Markets({ zone }: { zone: string }) {
   const marketList = useRef<HTMLUListElement>(null);
 
   const isCatalog = section !== "following";
-  const catalog = useResource<Page<PredictionEvent>>(isCatalog ? `/polymarket/events?category=${section}` : null);
+  const catalog = useResource<Page<PredictionEvent>>(isCatalog ? `/polymarket/events?category=${section}` : null, 30_000);
   const following = useResource<Page<Selection>>("/polymarket/watchlist?limit=20", 30_000);
   const searchText = input.trim();
   const searching = searchText.length >= 3;
@@ -48,13 +48,14 @@ export function Markets({ zone }: { zone: string }) {
     if (marketList.current) marketList.current.scrollTop = 0;
   }, [query, page, section]);
   const search = useResource<SearchPage>(searching && query === searchText
-    ? `/polymarket/search?${new URLSearchParams({ q: query, page: String(page) })}` : null);
+    ? `/polymarket/search?${new URLSearchParams({ q: query, page: String(page) })}` : null, 30_000);
   const catalogEvents = catalog.data?.items ?? [];
   const chosenEvent = catalogEvents.find(event => event.id === eventId) ?? catalogEvents[0];
-  const saved = following.data?.items ?? [];
+  const now = Date.now();
+  const saved = (following.data?.items ?? []).filter(item => !item.end_at_utc || !(Date.parse(item.end_at_utc) <= now));
   const savedMarket = saved.find(item => item.gamma_market_id === eventId) ?? saved[0];
-  const selectedPreview = previewId ?? (section === "following" ? eventId ?? savedMarket?.gamma_market_id : undefined);
-  const preview = useResource<PredictionEvent | null>(selectedPreview ? `/polymarket/preview/${selectedPreview}` : null);
+  const selectedPreview = previewId ?? (section === "following" ? savedMarket?.gamma_market_id : undefined);
+  const preview = useResource<PredictionEvent | null>(selectedPreview ? `/polymarket/preview/${selectedPreview}` : null, 30_000);
   const event = selectedPreview ? preview.data : isCatalog ? chosenEvent : undefined;
   const market = event?.markets.find(item => item.id === target) ?? event?.markets.reduce((best, item) => {
     const chance = (row: typeof item) => row.outcomes.find(outcome => outcome.label.toLowerCase() === "yes")?.price ?? -1;

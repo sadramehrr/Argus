@@ -9,7 +9,11 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from alembic import command
-from backend.app.adapters.polymarket import price_history, search_markets
+from backend.app.adapters.polymarket import (
+    finance_events,
+    price_history,
+    search_markets,
+)
 from backend.app.collectors.polymarket import PolymarketJobs
 from backend.app.config import Settings, Sources
 from backend.app.db import MacroEvent, make_engine
@@ -258,21 +262,38 @@ def test_monthly_prices_use_polymarkets_named_interval():
     rows = [{"t": now - 86400 * 28, "p": 0.2}, {"t": now - 86400, "p": 0.7}]
 
     def respond(request):
-        assert request.url.path == "/batch-prices-history"
-        assert json.loads(request.content) == {
-            "markets": ["123"],
-            "interval": "1m",
-            "fidelity": 120,
-        }
-        return httpx.Response(200, json={"history": {"123": rows}})
+        assert request.method == "GET"
+        assert request.url.host == "data-api.polymarket.com"
+        assert request.url.path == "/v2/prices-history"
+        assert request.url.params["token_id"] == "123"
+        assert request.url.params["interval"] == "1m"
+        assert request.url.params["bucket_seconds"] == "1800"
+        second = request.url.params.get("cursor") == "next"
+        point = rows[1 if second else 0]
+        return httpx.Response(
+            200,
+            json={
+                "data": [{"timestamp": point["t"], "price": point["p"]}],
+                "pagination": {"next_cursor": None if second else "next"},
+            },
+        )
 
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
-        assert price_history(client, ["123"], "1m") == {"series": {"123": rows}}
+        assert price_history(client, ["123"], "1m") == {
+            "series": {"123": rows},
+            "partial": False,
+        }
 
 
 def test_public_search_returns_nested_open_market_ids():
     active = {"id": "123", "question": "A market?", "active": True}
     closed = {"id": "124", "question": "Closed?", "closed": True}
+    expired = {
+        "id": "125",
+        "question": "Expired?",
+        "active": True,
+        "endDate": "2000-01-01T10:00:00Z",
+    }
 
     def respond(request):
         assert request.url.path == "/public-search"
@@ -283,7 +304,11 @@ def test_public_search_returns_nested_open_market_ids():
             200,
             json={
                 "events": [
-                    {"id": "50", "title": "Event", "markets": [active, closed, active]}
+                    {
+                        "id": "50",
+                        "title": "Event",
+                        "markets": [active, closed, expired, active],
+                    }
                 ],
                 "pagination": {"hasMore": True},
             },
@@ -301,6 +326,33 @@ def test_public_search_returns_nested_open_market_ids():
             ],
             "has_more": True,
         }
+
+
+def test_catalog_excludes_past_deadlines_even_when_markets_accept_orders():
+    expired = {"id": "125", "question": "Expired?", "acceptingOrders": True}
+    future = {"id": "126", "question": "Upcoming?", "endDate": "2099-01-01T10:00:00Z"}
+
+    def respond(request):
+        assert request.url.params["tag_slug"] == "earnings"
+        return httpx.Response(
+            200,
+            json=[
+                {"id": "1", "endDate": "2000-01-01T10:00:00Z", "markets": [expired]},
+                {
+                    "id": "2",
+                    "endDate": future["endDate"],
+                    "markets": [
+                        {**expired, "endDate": "2000-01-01T10:00:00Z"},
+                        future,
+                    ],
+                },
+            ],
+        )
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        events = finance_events(client, "earnings")["items"]
+    assert [event["id"] for event in events] == ["2"]
+    assert [market["id"] for market in events[0]["markets"]] == ["126"]
 
 
 def test_dashboard_api_origin_and_filters(phase2):

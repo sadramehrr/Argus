@@ -23,7 +23,7 @@ export type Notice = {
 export type Asset = { id: number; asset_type: "stock" | "crypto"; symbol: string; canonical_id: string;
   name: string; tradingview_symbol: string | null; exchange: string | null };
 export type Selection = { gamma_market_id: string; question: string | null; status: string;
-  added_at_utc: string; active: boolean };
+  added_at_utc: string; active: boolean; end_at_utc: string | null };
 export type Snapshot = { id: number; outcome_id: number; sampled_at_utc: string; probability_ppm: number };
 export type Change = { status: string; change_pp: number | string | null };
 export type Outcome = { id: number; label: string; latest: Snapshot | null; freshness: string;
